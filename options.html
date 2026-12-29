@@ -13,13 +13,14 @@
     <aside>
       <div class="brand">
         <img src="icons/icon128.png" alt="">
-        <div><strong>批量图片下载器</strong><span>v<span id="appVersion">1.5.0</span></span></div>
+        <div><strong>批量图片下载器</strong><span>v<span id="appVersion">1.5.1</span></span></div>
       </div>
       <nav aria-label="设置分区">
         <a href="#appearance" aria-current="location"><i aria-hidden="true" data-icon="sun"></i>外观</a>
         <a href="#location"><i aria-hidden="true" data-icon="folder"></i>保存位置</a>
         <a href="#download"><i aria-hidden="true" data-icon="download"></i>下载与保存</a>
         <a href="#scan"><i aria-hidden="true" data-icon="scanImage"></i>图片扫描</a>
+        <a href="#privacy"><i aria-hidden="true" data-icon="shield"></i>隐私与安全</a>
         <a href="#help"><i aria-hidden="true" data-icon="info"></i>帮助与权限</a>
       </nav>
       <p class="privacy" data-icon="shield">图片与任务记录在本机处理</p>
@@ -155,6 +156,35 @@
           </div>
           </div>
         </section>
+        <section id="privacy">
+          <h2 data-icon="shield">隐私与安全</h2>
+          <div class="protection">
+            <i data-icon="shield" aria-hidden="true"></i>
+            <div><strong>图片默认不发送 Cookie</strong>
+            <p>仅 Pixiv 官方作品和列表接口按需使用登录状态。图片请求拒绝跳转，普通网站按站授权。</p></div>
+          </div>
+          <div class="row">
+            <div class="caption"><label for="privateMode">无痕下载</label>
+            <p>使用独立目录。原来使用 Edge 默认目录时会切换到每批选择。提交后清除该列表的勾选并退出网页勾选。完成后清理任务明细，不记住本批新目录，失败需重新勾选。下载文件和网站访问记录仍保留。</p></div>
+            <input type="checkbox" role="switch" id="privateMode">
+          </div>
+          <div class="row">
+            <div class="caption"><strong>清理使用记录</strong><p>清空已打开的图库、扩展内的任务、跨页勾选、图库筛选、上次目录和临时登录授权。保留固定目录、浏览器历史和已下载文件。</p></div>
+            <button type="button" class="line" id="wipe">立即清理</button>
+          </div>
+          <div class="sites">
+            <label for="siteInput">普通网站授权</label>
+            <p>网站或图源无法访问时，在此输入完整的 HTTPS 站点地址。只授权你信任的网站。</p>
+            <div class="site-entry"><input type="url" autocomplete="off" spellcheck="false" id="siteInput" placeholder="https://images.example.com" aria-label="网站地址"><button id="grantSite" type="button" class="line">授权此站</button></div>
+            <div id="grants"></div>
+            <p id="accessMessage" role="status" hidden></p>
+            <details><summary>登录图片和隐私说明</summary>
+              <p>普通网站授权不等于允许携带 Cookie。仅对确实需要登录的普通网站，可单独允许一个 HTTPS 来源在本次会话中使用同源登录状态。无痕下载不启用这一例外。Pixiv 及其图片域始终不允许设置此例外。</p>
+              <p>浏览器管理的站点权限可以在上方撤销。扩展不会保存 Cookie 值，不提供统计或上传服务。网页勾选状态可能被当前网站观察，敏感内容建议使用独立图库。</p>
+              <p>设置仅在本机保存。任务和跨页选择使用会话存储，登录状态仍由网站和浏览器管理。清理本机记录无法抹除服务器日志。使用新标签页打开链接时，浏览器可能使用登录状态。</p>
+            </details>
+          </div>
+        </section>
       </form>
       <section id="help">
         <h2 data-icon="info">帮助与权限</h2>
@@ -176,7 +206,7 @@
         <details><summary>扩展如何使用权限和存储？</summary>
           <p>当前标签页和脚本权限用于读取指定页面及其框架的图片。在 Pixiv 开启网页勾选后，插件可在同一标签页的相同列表中恢复勾选按钮。</p>
           <p>预览和下载会请求图片服务器。只对扩展自身读取具体地址的请求临时设置来源。后台文档检查文件并暂存数据，下载权限用于将文件写入下载目录。</p>
-          <p>下载和扫描偏好使用浏览器同步存储。主题和界面偏好保存在本机，队列和跨页选择使用会话存储。</p>
+          <p>下载、扫描、主题和界面偏好保存在本机，图库搜索词不会长期保存。队列和跨页选择使用会话存储。</p>
         </details>
       </section>
       <footer>请只下载有权保存的内容，并遵守目标网站的使用规则。</footer>

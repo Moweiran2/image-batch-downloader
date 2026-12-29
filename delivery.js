@@ -36,14 +36,14 @@ async function openChoice(request,suggested){
 
 export async function prepare(msg,sender,submit){
   const [opts,location]=await Promise.all([loadSettings(),loadLocation()]);
-  const target={base:baseFolder(opts,location,msg.pageUrl),named:!!location.namedPixiv,label:locationLabel(location)};
+  const target={privateMode:!!location.privateMode,base:baseFolder(opts,location,msg.pageUrl),named:!!location.namedPixiv,label:locationLabel(location)};
   const fromWeb=sender.url?.startsWith('https://www.pixiv.net/')?sender.tab?.id:null;
   const request={msg,opts,target,fromWeb};
   if(location.mode==='browser')return submit(request);
   const fixed=location.mode==='fixed';
   if(!fixed || await permission(location.fixed)!=='granted'){
     request.reason=fixed?'grant':'ask';
-    return openChoice(request,fixed?location.fixed:await readEntry('last'));
+    return openChoice(request,fixed?location.fixed:location.privateMode?null:await readEntry('last'));
   }
   target.directory=crypto.randomUUID();
   await bindDirectory(target.directory,location.fixed);
@@ -74,7 +74,7 @@ export async function finishChoice(msg,sender,submit){
     if(!request)throw Error('批次已关闭，请重新发起下载');
     if(msg.cancel){await discard(id,sender.tab.id);return {ok:true,cancelled:true};}
     const handle=await readEntry('selection:'+id);
-    await bindDirectory(id,handle,true);
+    await bindDirectory(id,handle,!request.target.privateMode);
     bound=true;
     request.target.directory=id;
     request.target.label=handle.name;

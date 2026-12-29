@@ -192,3 +192,20 @@ nav a[href="#location"] i{background:linear-gradient(#5fc6ff,#1489eb)}
   .places{gap:0;padding:3px}
   nav{justify-content:center}
 }
+
+nav a[href="#privacy"] i{background:linear-gradient(#29d1c2,#078e95)}
+#privacy .protection{display:flex;align-items:center;gap:14px;background:linear-gradient(115deg,var(--tint),var(--line));padding:16px;border-radius:20px}
+.protection i{--is:26px;display:grid;place-items:center;width:43px;height:43px;flex:none;background:linear-gradient(140deg,#27cbb7,#088cac);color:white;border-radius:15px;box-shadow:0 4px 10px #078e951c}
+#privacy .protection strong,.sites>label{font-weight:650;font-size:15px}
+#privacy p{font-size:13px;line-height:1.65;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+#privacy button{flex:none;white-space:nowrap}
+#privacy .sites{border-top:1px solid var(--line);padding-top:18px}
+.site-entry,.grant-entry{display:flex;align-items:center;gap:8px;margin-top:10px;min-width:0}
+.site-entry input{min-width:0;flex:1;height:40px;padding:0 12px;border:1px solid var(--line);border-radius:14px;color:var(--ink);background:var(--line);font:inherit;font-size:13px}
+.grant-entry{padding:10px;background:var(--line);border-radius:15px;flex-wrap:wrap;font-size:13px}
+.grant-entry strong{min-width:110px;flex:1;overflow-wrap:anywhere}
+.grant-entry button{font-size:12px;min-height:32px;padding:6px 11px}
+#privacy #accessMessage{margin-top:12px;color:var(--accent)}
+#privacy #accessMessage.bad{color:#da443f}
+#privacy details{margin-top:15px}
+@media(max-width:480px){.site-entry,.grant-entry{flex-wrap:wrap}.grant-entry strong{flex-basis:100%}#privacy .protection{align-items:flex-start;padding:13px;gap:10px}#privacy .protection i{--is:20px;width:34px;height:34px}.site-entry button{padding:7px 11px}}

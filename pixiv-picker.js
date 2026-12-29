@@ -35,7 +35,8 @@ export async function pickerMessage(msg,sender){
     await session.remove(overlay);
   }else if(msg.op==='save'){
     const items=selectionRows(msg.items);
-    await session.set({[key]:{items,writer:'page'}});
+    if(items.length)await session.set({[key]:{items,writer:'page'}});
+    else await session.remove(key);
   }else if(msg.op==='auto'){
     const tab=await chrome.tabs.get(tabId);
     if(listContext(tab.url)?.key!==ctx.key)throw Error('当前页面已切换');

@@ -151,7 +151,9 @@ function clampInt(value, min, max, fallback) {
 export async function loadSettings() {
   let stored = {};
   try {
-    stored = await chrome.storage.sync.get(DEFAULTS);
+    const {preferences}=await chrome.storage.local.get('preferences');
+    // 兼容旧版本。只读旧配置，各项新设置只写入本机。
+    stored=preferences||await chrome.storage.sync.get(DEFAULTS);
   } catch (err) {
     stored = { ...DEFAULTS };
   }
@@ -175,7 +177,7 @@ export async function loadSettings() {
 export async function saveSettings(patch) {
   const cur = await loadSettings();
   const next = { ...cur, ...patch };
-  await chrome.storage.sync.set(next);
+  await chrome.storage.local.set({preferences:next});
   return loadSettings();
 }
 
@@ -183,7 +185,10 @@ export async function saveSettings(patch) {
 export async function loadUi() {
   try {
     const { ui } = await chrome.storage.local.get({ ui: {} });
-    return (ui && typeof ui === 'object') ? ui : {};
+    if(!ui || typeof ui!=='object')return {};
+    const {search,...safe}=ui;
+    if(search!==undefined)await chrome.storage.local.set({ui:safe});
+    return safe;
   } catch (err) {
     return {};
   }
@@ -193,6 +198,7 @@ export async function saveUi(patch) {
   const cur = await loadUi();
   const next = { ...cur, ...patch };
   try {
+    delete next.search;
     await chrome.storage.local.set({ ui: next });
   } catch (err) {
     // 存不下就算了，不影响主流程

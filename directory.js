@@ -1,5 +1,5 @@
 // 目录句柄只能通过结构化克隆存入本扩展的 IndexedDB，不传给网页或同步存储。
-export const defaults={mode:'browser',useTemplate:false,namedPixiv:true,fixed:null};
+export const defaults={mode:'browser',privateMode:false,useTemplate:false,namedPixiv:true,fixed:null};
 const RW={mode:'readwrite'};
 let connection;
 function db(){
@@ -35,7 +35,10 @@ export async function loadLocation(){
   const value=await readEntry('settings');
   const opts={...defaults,...value};
   if(!['browser','fixed','ask'].includes(opts.mode))throw Error('保存位置设置无效，请重新选择文件夹');
-  return opts;
+  return effectivePlace(opts);
+}
+export function effectivePlace(opts){
+  return opts.privateMode&&opts.mode==='browser'?{...opts,mode:'ask'}:opts;
 }
 export async function saveLocation(opts,{remember,forget=false}={}){
   if(opts.mode==='fixed'&&!opts.fixed)throw Error('请先浏览并选择固定文件夹');
@@ -44,6 +47,7 @@ export async function saveLocation(opts,{remember,forget=false}={}){
     if(forget)s.delete('last');
     if(remember)s.put(remember,'last');
   });
+  if(opts.privateMode)await chrome.storage.session.remove('signedOrigin');
   await chrome.storage.local.set({locationRevision:crypto.randomUUID()});
 }
 export async function permission(handle){
@@ -83,8 +87,8 @@ export function locationError(err){
 }
 export function locationLabel(opts){
   if(opts.mode==='browser')return 'Edge 下载';
-  if(opts.mode==='ask')return '每批选择文件夹';
-  return opts.fixed?.name||'待授权文件夹';
+  if(opts.mode==='ask')return opts.privateMode?'无痕 · 每批选择':'每批选择文件夹';
+  return (opts.privateMode?'无痕 · ':'')+(opts.fixed?.name||'待授权文件夹');
 }
 // 一次提交只绑定一个目录。后续切换设置以及下一批的选择都不改变进行中的任务。
 export async function bindDirectory(id,handle,remember=false){

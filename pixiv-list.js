@@ -21,7 +21,7 @@ export function listContext(raw) {
     if(!word)return null;
     const kind=search?.[2]||'artworks';
     for(const param of [...query.keys()]){
-      if(['p','word','lang','ref','source','return_to','sensitiveFilterMode'].includes(param)||param.startsWith('utm_'))query.delete(param);
+      if(!['mode','order','s_mode','type','scd','ecd','ratio','wlt','wgt','hlt','hgt','tool','ai_type','work_lang','blt','bgt','tlt','tgt','csw','show_deleted','search_type'].includes(param))query.delete(param);
     }
     if(!query.get('mode'))query.set('mode','all');
     if(!query.get('s_mode'))query.set('s_mode','s_tag');
@@ -58,7 +58,7 @@ async function request(path,params,signal) {
   signal?.throwIfAborted();
   signal?.addEventListener('abort',stop,{once:true});
   try{
-    const response=await fetch(url.href,{credentials:'include',cache:'no-store',redirect:'error',signal:controller.signal});
+    const response=await fetch(url.href,{credentials:'include',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:controller.signal});
     if(!response.ok)throw Error(response.status===429?'请求频繁，已停止。请稍后再试':'读取列表失败，HTTP '+response.status);
     const d=await response.json().catch(()=>null);
     if(!d || d.error || !d.body)throw Error('无法获取列表，请检查登录状态或作品权限');

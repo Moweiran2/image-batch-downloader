@@ -2,7 +2,13 @@
 
 适用于 Microsoft Edge 和 Chrome 的图片下载扩展。可以先在图库中预览、筛选，再把选中的图片保存到指定文件夹。支持在 Pixiv 搜索结果和画师主页跨页挑选作品，下载每一页可访问的高清静态原图。
 
-**[下载 v1.5.0 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.5.0/image-batch-downloader-1.5.0.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.5.0) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.0/README.md)
+**[下载 v1.5.1 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.5.1/image-batch-downloader-1.5.1.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.5.1) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.1/README.md)
+
+## v1.5.1 隐私与安全增强版
+
+扩展内的图片预览和下载默认不带 Cookie。Pixiv 官方作品和列表接口按需使用本站登录状态。普通图站按需授权，不需要提供账号密码或复制 Cookie。
+
+在「设置 → 隐私与安全」可开启无痕下载。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.1/PRIVACY.md)
 
 ## 安装
 
@@ -20,7 +26,7 @@
 | --- | --- |
 | Edge 默认 | 使用浏览器下载目录，保留浏览器下载记录。可按网站和日期创建子目录。 |
 | 固定文件夹 | 点击「浏览」选择一个可写入的文件夹，授权后即可重复使用，不改变浏览器的默认目录。 |
-| 每批选择 | 提交下载时，可以沿用上次位置或为整批图片选择新位置。 |
+| 每批选择 | 每批确认一次保存位置。普通模式可以沿用上次选择。 |
 
 独立目录的授权由浏览器管理，必要时会提示重新授权。使用独立目录时，在图库任务栏查看下载进度和失败原因。
 
@@ -36,4 +42,4 @@
 
 扫描和队列管理在本地完成，预览和下载会请求相应的网站与图片服务器。扩展不提供外部上传或统计服务。
 
-本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.0/LICENSE)。
+本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.1/LICENSE)。

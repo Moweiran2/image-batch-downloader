@@ -1,3 +1,4 @@
+import {optionalOrigin,pattern} from './network.js';
 import {loadLocation,locationLabel} from './directory.js';
 import {openList,snapshotList,savedItems,saveItems,listenSelection,description,advance} from './pager.js';
 /**
@@ -176,7 +177,14 @@ async function init() {
   state.location=await loadLocation();
   el('savePath').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('options.html#location')});
   chrome.storage.onChanged.addListener((changes,area)=>{
-    if((area==='local'&&changes.locationRevision)||(area==='sync'&&changes.folderTemplate))
+    if(area==='local' && changes.clearedAt){
+      state.pager?.control?.abort();
+      clearTimeout(state.uiTimer);
+      // 卸载已有图片、筛选条件和快照，等待用户主动重新扫描。
+      location.replace(chrome.runtime.getURL('popup.html?cleared=1'+(manager?'&tab='+sourceId:'')));
+      return;
+    }
+    if(area==='local'&&(changes.locationRevision||changes.preferences))
       refreshLocation().catch(()=>toast('目录设置更新失败，请重新打开图库','error'));
   });
   const ui = await loadUi();
@@ -189,6 +197,13 @@ async function init() {
   await initLayout();
   el('managerBtn').hidden=manager;
   el('quality').value=state.settings.quality;
+  if(params.has('cleared')){
+    if(manager)document.querySelector('h1').textContent='图库';
+    setSiteLabel('使用记录已清理');
+    showEmpty('图库已清空','点击重新扫描可再次读取来源页面。');
+    updateCounts();
+    return;
+  }
   if (manager) {
     document.querySelector('h1').textContent='图库';
     const token=params.get('snapshot');
@@ -385,7 +400,7 @@ async function downloadAuthor(){
   state.artistSending=true;
   paintAuthor();
   try {
-    const result=await chrome.runtime.sendMessage({type:'download-author',pageUrl:state.page.url});
+    const result=await chrome.runtime.sendMessage({type:'download-author',pageUrl:state.page.url,tabId:state.tab.id});
     if(!result?.ok)throw Error(result?.error||'清单读取失败');
     if(result.choosing)return toast('请在新标签页确认画师作品的保存位置');
     toast(result.message+'，每部保存全部原图','ok',5000);
@@ -525,6 +540,8 @@ async function rescan(withScroll) {
       throw new Error('浏览器内部页面（edge://、扩展商店、PDF 阅读器等）不允许注入脚本');
     }
 
+    el('siteOptions').replaceChildren();
+    el('siteGrant').hidden=true;
     const settings = state.settings = await loadSettings();
     const opts = {
       autoScroll: !!(withScroll || settings.autoScroll),
@@ -552,7 +569,7 @@ async function rescan(withScroll) {
       });
     }
 
-    const work=frames.find(f=>f.result?.page?.artwork || f.result?.page?.workList);
+    const work=frames.find(f=>f.frameId===0 && (f.result?.page?.artwork || f.result?.page?.workList));
     if (onlyWork && !work) throw new Error('作品页已切换，请重新扫描');
     await consume(work ? [work] : frames);
   } catch (err) {
@@ -755,11 +772,32 @@ const thumbObserver=new IntersectionObserver(entries=>{
   }
 },{root:el('grid'),rootMargin:'180px'});
 
+async function offerSite(raw,img){
+  const origin=optionalOrigin(raw);
+  if(!origin||!img.isConnected)return;
+  const granted=await chrome.permissions.contains({origins:[pattern(origin)]}).catch(()=>true);
+  if(granted||!img.isConnected)return;
+  const list=el('siteOptions');
+  if(!Array.from(list.options).some(i=>i.value===origin))list.add(new Option(origin,origin));
+  el('siteGrant').hidden=false;
+}
+el('grantSource').onclick=async()=>{
+  const origin=optionalOrigin(el('siteOptions').value);
+  if(!origin)return;
+  try{
+    if(await chrome.permissions.request({origins:[pattern(origin)]})){
+      el('siteGrant').hidden=true;
+      el('siteOptions').replaceChildren();
+      render();
+      toast('已授权该图源，图片仍默认不带 Cookie','ok');
+    }else toast('未授权，其他图源不受影响');
+  }catch{toast('授权未完成，可在设置的隐私与安全中添加网站','error');}
+};
 async function retryPreview(img,item,url=item.url,request=img.dataset.request) {
   if (!allowed(item) || !url || !img.isConnected) return false;
   try {
-    const res=await chrome.runtime.sendMessage({type:'preview',url,pageUrl:item.origin||state.page.url,large:img.id==='viewerImg'});
-    if (!res?.ok) return false;
+    const res=await chrome.runtime.sendMessage({type:'preview',url,pageUrl:state.page.url,large:img.id==='viewerImg'});
+    if (!res?.ok){await offerSite(url,img);return false;}
     try {
       if (!img.isConnected || img.dataset.item!==item.url || img.dataset.request!==request) return false;
       img.src=res.url;
@@ -848,15 +886,17 @@ function buildCard(item) {
     img.loadThumbnail=()=>pixivThumbnail(img,item,thumb);
     thumbObserver.observe(img);
   } else {
-    img.addEventListener('error',async()=>{
-      if (await retryPreview(img,item)) return;
-      img.remove();
-      thumb.classList.add('broken');
-    },{once:true});
+    const broken=()=>{img.remove();thumb.classList.add('broken');};
     img.onload=()=>{
       if (!item.width || item.from==='bg') { item.width=img.naturalWidth; item.height=img.naturalHeight; dimEl.textContent=dimensionText(item); }
     };
-    img.src=item.url;
+    if(item.url.startsWith('data:image/')){
+      img.onerror=broken;
+      img.src=item.url;
+    }else{
+      img.loadThumbnail=async()=>{if(!await retryPreview(img,item))broken();};
+      thumbObserver.observe(img);
+    }
   }
   thumb.appendChild(img);
   if(item.workId){
@@ -1246,13 +1286,16 @@ function paintViewer() {
         paintViewerInfo(item);
       }
     };
-    img.onerror=async()=>{
-      img.onerror=null;
-      if (await retryPreview(img,item) || viewerItem()!==item) return;
-      img.hidden=true;
-      fallback.hidden=false;
-    };
-    img.src=item.url;
+    const failed=()=>{img.hidden=true;fallback.hidden=false;};
+    if(item.url.startsWith('data:image/')){
+      img.onerror=failed;
+      img.src=item.url;
+    }else{
+      const request=img.dataset.request;
+      retryPreview(img,item,item.url,request).then(ok=>{
+        if(!ok && img.dataset.request===request && viewerItem()===item)failed();
+      });
+    }
   }
 
   el('viewerName').textContent = displayName(item);
@@ -1346,12 +1389,12 @@ async function downloadItems(chosen) {
       workId:item.workId,owner:item.owner,userName:item.userName,
       url: item.url,
       name: item.name || basenameFromUrl(item.url),
-      origin:item.origin, alternatives:item.alternatives,
+      alternatives:item.alternatives,
       original:!!item.original, width:item.width, height:item.height,
     }));
     const pageUrl = (state.page && state.page.url) || (state.tab && state.tab.url) || '';
     const resp = await chrome.runtime.sendMessage({
-      type: 'enqueue',
+      type: 'enqueue',tabId:state.tab.id,
       items,
       site: siteFromUrl(state.page && state.page.url ? state.page.url : pageUrl),
       pageUrl,
@@ -1417,7 +1460,7 @@ async function pollStatus() {
     el('cancelBtn').hidden=!(s.queued||s.unresolved||state.artistReading);
     el('cancelBtn').textContent=state.artistReading?'停止读取':s.queued?'取消等待 ('+s.queued+')':'取消清单';
     el('compact').hidden=manager || (!s.total && !s.warning);
-    el('quickRetry').hidden=!s.failed;
+    el('quickRetry').hidden=!s.failed||s.privateDone;
     const count=s.total-s.pending;
     paintStatus(s,count);
     el('quickProgress').textContent=s.warning || ('剩余 '+s.pending+' · 已保存 '+s.done+' · 去重 '+s.duplicate+' · 失败 '+s.failed+(s.fallback?' · 回退 '+s.fallback:''));
@@ -1453,7 +1496,8 @@ async function pollStatus() {
       s.total?'已保存 '+s.done+' 张图片。'+(s.fallback?'有 '+s.fallback+' 张使用了备用地址。':''):'勾选后，点底部按钮下载。');
     if(s.unresolved||s.artist?.reading)el('progress').removeAttribute('value');
     el('liveList').replaceChildren(...s.running.map(t=>taskRow(t.name,t.state==='saving'?'正在保存':'正在获取 · 第 '+(t.attempt||1)+' 次')));
-    el('failureHeading').hidden=!s.failed;
+    el('failureHeading').hidden=!s.failed||s.privateDone;
+    if(s.privateDone)el('statusNote').textContent='无痕任务已结束，明细已清理。'+(s.failed?'如需重试请重新勾选。':'');
     el('failures').replaceChildren(...s.errors.map(t=>taskRow(t.name,t.error,t.id)));
   } catch { /* 后台唤醒后下次轮询 */ }
 }
@@ -1462,6 +1506,8 @@ function openOriginal(url) {
     toast('这是页面内联的 data: 图片，不能在新标签页里打开', 'error');
     return;
   }
+  if(state.location?.privateMode)return toast('无痕下载中请使用扩展内预览');
+  if(!confirm('即将在普通标签页打开原链接，浏览器可能使用目标网站的登录状态。继续吗？'))return;
   chrome.tabs.create({ url }).catch(() => {
     toast('无法打开该图片', 'error');
   });
@@ -1545,7 +1591,7 @@ function rememberFilters() {
       minHeight: el('minH').value,
       type: el('typeSel').value,
       sort: el('sortSel').value,
-      search: el('search').value,
+
     });
   }, 400);
 }

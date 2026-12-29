@@ -14,7 +14,7 @@ function asset(raw) {
 
 async function read(id) {
   const response=await fetch('https://www.pixiv.net/ajax/illust/'+id+'/pages',{
-    credentials:'include',redirect:'error',signal:AbortSignal.timeout(20000),cache:'no-store'
+    credentials:'include',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)
   });
   if(!response.ok) throw new Error(response.status===429?'请求过多，请稍后重试':'分图清单 HTTP '+response.status);
   const data=await response.json().catch(()=>null);
@@ -79,7 +79,7 @@ export async function resolveNames(info){
   if(data.userName && data.owner && title && title!=='作品 '+id && title!==id)return data;
   try{
     const res=await fetch('https://www.pixiv.net/ajax/illust/'+id+'?lang=zh',{
-      credentials:'include',redirect:'error',signal:AbortSignal.timeout(10000)
+      credentials:'include',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000)
     });
     if(res.ok){
       const result=await res.json();
@@ -98,3 +98,5 @@ export async function resolveNames(info){
   }catch{/* 资料不可用时按编号归档，原图仍走完整校验。 */}
   return data;
 }
+
+export function clearPixivCache(){catalog.clear();knownAuthors.clear();}

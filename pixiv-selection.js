@@ -131,6 +131,7 @@ export function startSelection(snapshot,works,picked,author) {
       const resp=await chrome.runtime.sendMessage({type:'enqueue',pageUrl:snapshot,items});
       if(!resp?.ok) throw new Error(resp?.error||'后台没有响应');
       busy=false;
+      if(ended)return;
       if(resp.choosing){paint('请在扩展的新标签页确认保存位置');return;}
       selected.clear();
       remember();
@@ -192,6 +193,7 @@ export function startSelection(snapshot,works,picked,author) {
     paint();
   }
   function receive(msg){
+    if(msg.type==='clear-private-data'){exit(true);return;}
     if(msg.type==='location-submitted' && msg.pageUrl===snapshot && location.href===snapshot){
       for(const id of msg.ids)selected.delete(id);
       remember();

@@ -23,7 +23,8 @@ export function saveItems(pager,items){
   const rows=selectionRows(items);
   const value={items:rows,writer};
   pager.saving=pager.saving.catch(()=>{}).then(async()=>{
-    await chrome.storage.session.set({[pager.key]:value});
+    if(rows.length)await chrome.storage.session.set({[pager.key]:value});
+    else await chrome.storage.session.remove(pager.key);
     // 同一个标签页里已激活的网页勾选也要更新。
     const tab=await chrome.tabs.get(pager.tabId).catch(()=>null);
     if(tab && listContext(tab.url)?.key===pager.ctx.key){
@@ -37,7 +38,8 @@ export function listenSelection(current,apply){
     const pager=current();
     if(area!=='session'||!pager)return;
     const update=changes[pager.key]?.newValue;
-    if(update && update.writer!==writer)apply(update.items||[]);
+    if(changes[pager.key]&&!update)apply([]);
+    else if(update && update.writer!==writer)apply(update.items||[]);
   });
 }
 export function description(pager){

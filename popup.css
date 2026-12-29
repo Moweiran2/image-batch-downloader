@@ -442,3 +442,7 @@ html.manager .viewer-info{padding:16px 24px;margin:0 auto 18px;width:min(1160px,
   .manager .collection{min-height:410px}
 }
 @media(forced-colors:active){.app::before{display:none}.grid{mask:none}.dock{background:Canvas}.tasks{background:Canvas}.pick{appearance:auto}.card.selected{outline:2px solid Highlight}}
+
+#siteGrant:not([hidden]){display:flex;align-items:center;gap:8px;min-width:0;padding:6px 9px;border-radius:14px;background:var(--tint);font-size:12px}
+#siteGrant select{flex:1 1 auto;min-width:0;max-width:340px;width:1%;font-size:12px;height:30px;border-radius:9px}
+#siteGrant label,#siteGrant button{flex:none}

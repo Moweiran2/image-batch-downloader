@@ -2,20 +2,20 @@
   "manifest_version": 3,
   "name": "批量图片下载器",
   "short_name": "批量下图",
-  "version": "1.5.0",
-  "description": "支持固定目录或每批选择文件夹。Pixiv 搜索与画师页跨页勾选，按画师和作品名称归档每页原图，支持整位画师下载。",
+  "version": "1.5.1",
+  "description": "按站点授权、默认无 Cookie 图片请求、无痕下载、自选目录。支持 Pixiv 跨页勾选、画师作品归档及多页高清原图。",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",
     "scripting",
     "downloads",
     "storage",
-    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
     "offscreen"
   ],
   "host_permissions": [
-    "https://*/*",
-    "http://*/*"
+    "https://www.pixiv.net/*",
+    "https://*.pximg.net/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -40,5 +40,13 @@
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; img-src 'self' blob: data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'"
   }
 }

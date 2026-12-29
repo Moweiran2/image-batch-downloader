@@ -1,3 +1,4 @@
+import {imagePolicy} from './network.js';
 import {writeImage} from './writer.js';
 // 全部网络内容先检查，再创建短期下载地址。抓取阶段用流量上限和超时保护。
 const LIMIT = 64 * 1024 * 1024;
@@ -107,14 +108,15 @@ setInterval(() => {
   for (const [url,{time}] of held) if (Date.now()-time>30*60*1000) release(url);
 }, 60000);
 
-async function fetchImage(url,expected) {
+async function fetchImage(url,expected,source,authorized) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 45000);
   try {
-    const response = await fetch(url, {signal:controller.signal, credentials:'include', cache:'no-store'});
+    const {credentials}=imagePolicy(url,source,authorized);
+    const response=await fetch(url,{method:'GET',signal:controller.signal,credentials,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
     return await readImage(response,controller,expected);
   } catch (e) {
-    return {ok:false, error:e.name === 'AbortError' ? '请求超时' : e.message, retryable:e.retryable ?? true};
+    return {ok:false, error:e.name==='AbortError'?'请求超时':e.name==='TypeError'?'图片请求失败，请核对图源授权或是否存在跳转':e.message, retryable:e.retryable ?? true};
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -122,12 +124,12 @@ async function fetchImage(url,expected) {
 }
 chrome.runtime.onMessage.addListener((msg,sender,reply) => {
   if (sender.id !== chrome.runtime.id || msg?.target !== 'offscreen') return false;
+  if(sender.url!==chrome.runtime.getURL('background.js') || sender.tab)return false;
   if(msg.type==='write-image'){
-    if(sender.url!==chrome.runtime.getURL('background.js') || sender.tab)return false;
     writeImage(msg.job,held.get(msg.url)?.blob).then(reply);
     return true;
   }
   if (msg.type === 'release') { release(msg.url); reply({ok:true}); return false; }
-  if (msg.type === 'fetch') { fetchImage(msg.url,msg.expected).then(reply); return true; }
+  if (msg.type === 'fetch') { fetchImage(msg.url,msg.expected,msg.source,msg.authorized).then(reply); return true; }
   return false;
 });

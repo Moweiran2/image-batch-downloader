@@ -1,11 +1,14 @@
+import {imagePolicy} from './network.js';
+import {loginFor,clearActivity,clearPrivateSelection,requireTrusted} from './privacy.js';
 import {pickerMessage} from './pixiv-picker.js';
-import {listContext,authorIds,authorSize,readList,pause} from './pixiv-list.js';
-import {pagesFor,resolveNames} from './pixiv.js';
-import {loadSettings,buildFilename,pixivPath,joinPath,webUrl,basenameFromUrl} from './lib.js';
-import {readEntry,removeEntries,collectLocations} from './directory.js';
+import {listContext,basketKey,authorIds,authorSize,readList,pause} from './pixiv-list.js';
+import {pagesFor,resolveNames,clearPixivCache} from './pixiv.js';
+import {loadSettings,loadUi,buildFilename,pixivPath,joinPath,webUrl,basenameFromUrl} from './lib.js';
+import {loadLocation,readEntry,removeEntries,collectLocations} from './directory.js';
 import {prepare,finishChoice,retryLocation} from './delivery.js';
 
 const jobs = new Map();
+let privateSummary=null,pruning=false;
 const live = new Set();
 const urlLocks = new Map();
 const storage = chrome.storage.session;
@@ -17,8 +20,8 @@ const key = j => 'job:' + j.id;
 // 大批次保留已完成页的进度，及时释放不会再用到的长 URL 和路径。
 function stored(j){
   if(j.kind==='page' && j.state==='done' && jobs.size>1200){
-    const {id,workId,batch,kind,state,total,title,index,directory}=j;
-    return {id,workId,batch,kind,state,total,title,index,directory};
+    const {id,workId,batch,kind,state,total,title,index,directory,privateMode}=j;
+    return {id,workId,batch,kind,state,total,title,index,directory,privateMode};
   }
   return j;
 }
@@ -39,24 +42,30 @@ async function ensureDocument() {
 }
 
 // 仅在扩展自身请求这一条 URL 期间设置来源。相同地址的请求依次处理。
-async function retrieve(url, page, expected) {
+async function retrieve(url, page, expected, privateMode=false) {
+  const source=page?new URL(page).origin:'';
+  let policy;
+  try{policy=imagePolicy(url,source);}
+  catch(e){return {ok:false,error:e.message,retryable:false};}
   while (urlLocks.has(url)) await urlLocks.get(url);
   let unlock;
   urlLocks.set(url,new Promise(resolve=>{unlock=resolve;}));
   let rule;
   try {
     await ensureDocument();
-    if (page && url.length < 1900 && !/[*^|]/.test(url)) {
+    if (policy.referrer && url.length < 1900 && !/[*^|]/.test(url)) {
       const id = nextRule++;
       const condition = {initiatorDomains:[chrome.runtime.id], urlFilter:'|'+url+'|',
         isUrlFilterCaseSensitive:true, resourceTypes:['xmlhttprequest'], requestMethods:['get']};
       try {
         await dnr.updateSessionRules({addRules:[{id,priority:1,condition,
-          action:{type:'modifyHeaders', requestHeaders:[{header:'referer', operation:'set', value:page}]}}]});
+          action:{type:'modifyHeaders', requestHeaders:[{header:'referer', operation:'set', value:policy.referrer}]}}]});
         rule = id;
       } catch (err) { console.warn('来源规则不可用',err.message); }
     }
-    return await sendOffscreen('fetch',url,expected);
+    // 同一地址排队期间，用户可能撤销过登录授权。在请求前重新确认。
+    const authorized=await loginFor(source,privateMode);
+    return await chrome.runtime.sendMessage({target:'offscreen',type:'fetch',url,expected,source,authorized});
   } finally {
     if (rule) await dnr.updateSessionRules({removeRuleIds:[rule]}).catch(()=>{warning='临时规则清理失败，请重新加载扩展';});
     urlLocks.delete(url);
@@ -64,11 +73,12 @@ async function retrieve(url, page, expected) {
   }
 }
 
-function summary(details=false) {
+function summary(details=false,rows=null) {
+  if(!rows&&!jobs.size&&privateSummary&&!artistController)return {...privateSummary};
   const groups=new Map(),busyAuthors=new Set();
   const s = {ok:true,unresolved:0,workCount:0,works:[],queued:0,fetching:0,saving:0,done:0,failed:0,duplicate:0,cancelled:0,fallback:0,
-    total:jobs.size, warning, errors:[],running:[]};
-  for (const j of jobs.values()) {
+    total:rows?rows.length:jobs.size, warning, errors:[],running:[]};
+  for (const j of rows||jobs.values()) {
     if(j.artistId && pending(j))busyAuthors.add(j.artistId);
     if(j.workId){
       const id=j.batch+':'+j.workId;
@@ -82,7 +92,7 @@ function summary(details=false) {
     }
     s[j.state==='waiting'?'queued':j.state]++;
     if (j.state==='done' && j.used && j.used!==j.url) s.fallback++;
-    if (details && j.state==='failed') s.errors.push({id:j.id,name:j.name,error:j.error});
+    if (details && j.state==='failed') s.errors.push({id:j.privateMode?null:j.id,name:j.name,error:j.error});
     if (details && live.has(j.id) && ['fetching','saving'].includes(j.state)) s.running.push({name:j.name,attempt:j.attempt,state:j.state});
   }
   if(artistInfo)s.artist={...artistInfo};
@@ -157,7 +167,7 @@ async function processJob(j) {
     for (let attempt=0; attempt<=j.retries; attempt++) {
       j.attempt=attempt+1;
       if (attempt) await wait(700 * 2**(attempt-1));
-      try { img=await retrieve(url,j.page,j.original ? {width:j.width,height:j.height}:null); }
+      try { img=await retrieve(url,j.page,j.original ? {width:j.width,height:j.height}:null,j.privateMode); }
       catch (e) { img={ok:false,error:e.message,retryable:true}; }
       if (img?.ok || !img?.retryable) break;
     }
@@ -189,6 +199,27 @@ async function processJob(j) {
   await reconcile(j);
 }
 
+// 无痕批次只保留本次汇总数字。等待所有写入回执完成，再移除队列明细和目录关联。
+function prunePrivate(){
+  if(pruning||![...jobs.values()].some(j=>j.privateMode))return;
+  const busy=new Set([...jobs.values()].filter(j=>pending(j)||live.has(j.id)).map(j=>j.batch));
+  const rows=[...jobs.values()].filter(j=>j.privateMode&&!busy.has(j.batch));
+  if(!rows.length)return;
+  pruning=true;
+  serialize(async()=>{
+    const done=rows.filter(j=>jobs.get(j.id)===j&&!pending(j));
+    if(!done.length)return;
+    const totals=summary(false,done);
+    await removeEntries([...new Set(done.map(j=>'batch:'+j.directory)),...done.map(j=>'receipt:'+j.id)]);
+    await storage.remove(done.map(key));
+    for(const j of done)jobs.delete(j.id);
+    delete totals.artist;
+    privateSummary={...totals,workCount:0,privateDone:true};
+    if(!artistController)artistInfo=null;
+    clearPixivCache();
+    badge();
+  }).then(()=>{pruning=false;prunePrivate();},()=>{pruning=false;warning='无痕任务清理未完成，请在设置中点清理使用记录';});
+}
 function schedule() {
   if (ticking) return;
   ticking=true;
@@ -213,6 +244,7 @@ function schedule() {
       (j.kind==='work'? expandWork(j) : processJob(j)).catch(e=>finish(j,'failed',e.message));
     }
     badge();
+    prunePrivate();
   });
 }
 
@@ -220,6 +252,7 @@ let restoring=true;
 async function restore() {
   const rules = await dnr.getSessionRules();
   if (rules.length) await dnr.updateSessionRules({removeRuleIds:rules.map(r=>r.id)});
+  await loadUi();
   limit=(await loadSettings()).concurrency;
   const saved=await storage.get(null);
   for (const [id,j] of Object.entries(saved)) {
@@ -267,6 +300,7 @@ async function clear() {
   const old=[...jobs.values()];
   await storage.remove(old.map(key));
   jobs.clear();
+  privateSummary=null;
   if(!artistController)artistInfo=null;
   await removeEntries([...new Set(old.filter(j=>j.directory).map(j=>'batch:'+j.directory))]).catch(()=>{});
   warning='';
@@ -290,7 +324,7 @@ async function enqueueWorks(msg,opts,target) {
     const name=String(item.name||id).slice(0,100);
     rows.push({id:crypto.randomUUID(),batch,kind:'work',workId:id,name:id+' · '+name,title:name,
       owner:item.owner||msg.wholeAuthor||listContext(msg.pageUrl)?.author||'',userName:String(item.userName||'').slice(0,70),
-      named:target.named,directory:target.directory,artistId:msg.wholeAuthor||'',
+      named:target.named,privateMode:target.privateMode,directory:target.directory,artistId:msg.wholeAuthor||'',
       folder:target.named?folder:joinPath(folder,id),page:'https://www.pixiv.net/',
       indexPrefix:opts.indexPrefix, retries:opts.retries, state:'queued'});
   }
@@ -307,7 +341,7 @@ async function enqueueWorks(msg,opts,target) {
 function pageTask(work,entry,total,id) {
   const number=entry.number;
   const j={id,batch:work.batch,workId:work.workId,artistId:work.artistId,kind:'page',title:work.title,
-    folder:work.folder,directory:work.directory,indexPrefix:work.indexPrefix,index:number,total,
+    folder:work.folder,privateMode:work.privateMode,directory:work.directory,indexPrefix:work.indexPrefix,index:number,total,
     page:work.page,name:work.workId+'_p'+(number-1),retries:work.retries,
     original:true,alternatives:[],dedupe:false,state:'queued'};
   if(entry.error)return {...j,state:'failed',error:entry.error,missing:true};
@@ -352,14 +386,15 @@ async function enqueue(msg,opts,target) {
   const batch=crypto.randomUUID();
   const rows=valid.map((v,i)=>{
     const url=webUrl(v.url);
-    const origin=webUrl(v.origin) || page;
+    // 登录例外只按扫描时的顶层页面判断，不接受跨域子框架声明的来源。
+    const origin=page;
     const original=v.original===true;
     if (original && (!Number.isSafeInteger(v.width) || !Number.isSafeInteger(v.height) || v.width<=0 || v.height<=0)) {
       throw new Error('原图尺寸无效，请重新扫描');
     }
     const alternatives=original ? [] : [...new Set((v.alternatives||[]).map(webUrl).filter(u=>u && u!==url))].slice(0,2);
     return {id:crypto.randomUUID(),batch,url,alternatives,original,width:original?v.width:0,height:original?v.height:0,name:v.name||basenameFromUrl(url),
-      index:i+1,total:valid.length,folder,directory:target.directory,page:origin ? new URL(origin).origin+'/':'',
+      index:i+1,total:valid.length,folder,privateMode:target.privateMode,directory:target.directory,page:origin ? new URL(origin).origin+'/':'',
       indexPrefix:opts.indexPrefix,dedupe:original?false:opts.dedupe,retries:opts.retries,state:'queued'};
   });
   try { await persist(...rows); } catch { throw new Error('队列超出会话容量，请清理记录或分批下载'); }
@@ -376,7 +411,7 @@ async function change(msg,redirect=null) {
   const retry=msg.type==='retry';
   if (retry) limit=(await loadSettings()).concurrency;
   const requested=redirect?new Set(redirect.retryIds):null;
-  const rows=Array.from(jobs.values()).filter(j=>retry ? j.state==='failed' && (!msg.id || msg.id===j.id) && (!requested||requested.has(j.id))
+  const rows=Array.from(jobs.values()).filter(j=>retry ? !j.privateMode && j.state==='failed' && (!msg.id || msg.id===j.id) && (!requested||requested.has(j.id))
     : ['queued','waiting'].includes(j.state) || (j.kind==='work' && j.state==='fetching'));
   if(retry&&!redirect){
     const result=await retryLocation(rows);
@@ -451,9 +486,14 @@ async function submit(request){
   if(msg.type==='retry')return serialize(()=>change(msg,request));
   const result=msg.type==='download-author' ? await downloadAuthor(msg.pageUrl,opts,target) :
     await serialize(()=>enqueue(msg,opts,target));
+  if(target.privateMode&&result.queued){
+    const ctx=listContext(msg.pageUrl);
+    const tab=request.fromWeb??msg.tabId;
+    if(ctx&&Number.isInteger(tab))await clearPrivateSelection(basketKey(tab,ctx),tab,ctx.key).catch(()=>{warning='请关闭原网页以清除勾选';});
+  }
   return {...result,location:target.label};
 }
-const messages=new Set(['finish-choice','pixiv-picker','download-author','stop-author','work-pages','enqueue','status','retry','cancel','clear','preview','release-preview']);
+const messages=new Set(['clear-activity','finish-choice','pixiv-picker','download-author','stop-author','work-pages','enqueue','status','retry','cancel','clear','preview','release-preview']);
 // 超过三个并发时保留排队请求。大图优先。令牌直接交给下一位，避免抢占。
 let previews=0;
 const previewQueue=[];
@@ -470,14 +510,26 @@ function leavePreview() {
 }
 async function handle(msg,sender) {
   await ready;
+  await requireTrusted(msg,sender);
   if (msg.type==='status') return summary(msg.details);
   if (restoring) throw new Error(warning);
+  if(msg.type==='clear-activity'){
+    if(!sender.url.startsWith(chrome.runtime.getURL('options.html')))throw Error('请从设置页操作');
+    return serialize(async()=>{
+      if(artistController||summary().pending||live.size)throw Error('请等待当前下载完成，再清理记录');
+      await clearActivity();
+      await clear();
+      clearPixivCache();
+      return {ok:true};
+    });
+  }
   if (msg.type==='pixiv-picker')return pickerMessage(msg,sender);
   if(msg.type==='stop-author'){artistController?.abort();return {ok:true};}
   if(msg.type==='finish-choice')return finishChoice(msg,sender,submit);
   if(msg.type==='download-author'||msg.type==='enqueue'){
     if(msg.type==='download-author' && sender.url && !sender.url.startsWith(chrome.runtime.getURL('popup.html')))throw Error('请从扩展内操作');
     if(msg.type==='enqueue' && !msg.items?.length)throw Error('没有可供下载的图片');
+    if(msg.type==='enqueue' && msg.items?.some(x=>x.workId) && !msg.items.every(x=>x.workId))throw Error('请按同一来源提交');
     return prepare(msg,sender,submit);
   }
   if (msg.type==='work-pages') {
@@ -491,7 +543,7 @@ async function handle(msg,sender) {
     if (!url || !page) return {ok:false};
     await enterPreview(msg.large);
     try {
-      const res=await retrieve(url,new URL(page).origin+'/');
+      const res=await retrieve(url,new URL(page).origin+'/',null,(await loadLocation()).privateMode);
       if (res.ok) setTimeout(()=>release(res.url),20000);
       return res;
     } finally { leavePreview(); }

@@ -37,6 +37,7 @@ async function boot(){
     el('heading').textContent='允许扩展写入文件夹';
     el('explain').textContent='可以重新授权固定目录，也可以为本批另选一个位置。不会更改固定目录设置。';
   }
+  if(target.privateMode)el('explain').textContent='无痕下载 · 此次选择不会记入上次目录。任务结束后自动清理明细，已保存的文件会保留。';
   const granted=await permission(hint)==='granted';
   el('prompt').textContent=reason==='ask'?'上次使用':'原保存位置';
   el('folder').textContent=hint?.name||'请选择文件夹';

@@ -1,9 +1,10 @@
+import {optionalOrigin,pattern,canSignIn} from './network.js';
 /**
  * 设置页逻辑。
  */
 
 import { loadSettings, saveSettings, buildFilename, baseFolder, pixivPath, joinPath, DEFAULTS } from './lib.js';
-import {defaults,loadLocation,saveLocation,readEntry,permission,authorize,browse,locationLabel,locationError} from './directory.js';
+import {defaults,effectivePlace,loadLocation,saveLocation,readEntry,permission,authorize,browse,locationLabel,locationError} from './directory.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -22,6 +23,7 @@ async function boot() {
   place=await loadLocation();
   last=await readEntry('last')||null;
   initPlaces();
+  privacyControls();
   paintPlace();
   fill(settings);
   updatePreview();
@@ -91,6 +93,7 @@ async function onSave(event) {
     await saveSettings(patch);
     await saveLocation(place,{remember,forget});
     last=remember||last;
+    await renderGrants();
     remember=null;forget=false;
     paintPlace();
     fill(await loadSettings());
@@ -112,6 +115,8 @@ async function onReset() {
     place={...defaults};
     remember=last=null;forget=false;
     await saveLocation(place,{forget:true});
+    await chrome.storage.session.remove('signedOrigin');
+    await renderGrants();
     paintPlace();
     fill(await loadSettings());
     updatePreview();
@@ -232,6 +237,7 @@ async function paintPlace(){
     ask:'每次提交前确认一次文件夹，同一批次的所有作品和图片共用该位置。'
   }[place.mode];
   el('directoryBox').hidden=el('useTemplateRow').hidden=isBrowser;
+  el('privateMode').checked=!!place.privateMode;
   el('useTemplate').checked=place.useTemplate;
   el('namedPixiv').checked=place.namedPixiv;
   el('folderName').textContent=handle?(fixed?'':'上次使用 · ')+handle.name:(fixed?'未选择文件夹':'下载时选择');
@@ -251,6 +257,7 @@ async function paintPlace(){
 function initPlaces(){
   for(const button of document.querySelectorAll('[data-mode]')){
     button.onclick=()=>{
+      if(button.dataset.mode==='browser'&&place.privateMode){toast('使用 Edge 默认目录前，请先关闭无痕下载');return;}
       place.mode=button.dataset.mode;
       if(place.mode==='fixed'&&!place.fixed)place.fixed=last;
       paintPlace();
@@ -282,4 +289,87 @@ function initPlaces(){
     paintPlace();
     toast('保存设置后将清除目录记忆，已下载的文件会保留');
   };
+}
+
+function accessMessage(text,bad=false){
+  const elMsg=el('accessMessage');
+  elMsg.hidden=!text;
+  elMsg.textContent=text;
+  elMsg.classList.toggle('bad',bad);
+}
+async function renderGrants(){
+  const {origins=[]}=await chrome.permissions.getAll();
+  const {signedOrigin}=await chrome.storage.session.get('signedOrigin');
+  const box=el('grants');
+  box.replaceChildren();
+  for(const host of origins){
+    const origin=optionalOrigin(host.replace(/\/\*$/,''));
+    if(!origin||pattern(origin)!==host)continue;
+    const row=document.createElement('div');
+    row.className='grant-entry';
+    const label=document.createElement('strong');
+    label.textContent=origin;
+    row.append(label);
+    const add=(name,action)=>{
+      const b=document.createElement('button');b.type='button';b.className='line';b.textContent=name;
+      b.onclick=async()=>{
+        try{await action();await renderGrants();}catch(e){accessMessage(e.message,true);}
+      };
+      row.append(b);
+    };
+    if(canSignIn(origin)){
+      if(signedOrigin===origin)add('停用登录状态',async()=>{
+        await chrome.storage.session.remove('signedOrigin');accessMessage('已停用本次会话的登录状态');
+      });
+      else if(!place.privateMode)add('临时使用登录状态',async()=>{
+        if((await loadLocation()).privateMode)throw Error('请先关闭无痕下载并保存');
+        if(!confirm('本次浏览器会话中，来自 '+origin+' 的网页加载同源图片时将使用该站登录状态。该设置会替换上一站的临时授权。是否允许？'))return;
+        await chrome.storage.session.set({signedOrigin:origin});
+        accessMessage('仅本次会话有效，允许同源图片使用登录状态 · '+origin);
+      });
+    }
+    add('撤销',async()=>{
+      const removed=await chrome.permissions.remove({origins:[pattern(origin)]});
+      if(!removed)throw Error('请在浏览器的扩展管理页面检查该站权限');
+      if(signedOrigin===origin)await chrome.storage.session.remove('signedOrigin');
+      accessMessage('已撤销 '+origin+' 的额外授权');
+    });
+    box.append(row);
+  }
+}
+function privacyControls(){
+  el('privateMode').onchange=()=>{
+    place=effectivePlace({...place,privateMode:el('privateMode').checked});
+    paintPlace();renderGrants();toast('请点「保存设置」使更改生效');
+  };
+  el('siteInput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el('grantSite').click();}};
+  el('grantSite').onclick=async()=>{
+    const input=el('siteInput').value.trim();
+    const origin=optionalOrigin(input);
+    if(!origin||input.replace(/\/$/,'')!==origin){
+      accessMessage('请输入不含路径、参数或通配符的 HTTPS 站点地址。Pixiv 和其图片域已内置。',true);return;
+    }
+    try{
+      const granted=await chrome.permissions.request({origins:[pattern(origin)]});
+      if(!granted)throw Error('未获得该站的访问权限');
+      el('siteInput').value='';
+      accessMessage('已授权 '+origin+'，图片仍默认不发送 Cookie');
+      await renderGrants();
+    }catch(e){accessMessage(e.message,true);}
+  };
+  el('wipe').onclick=async()=>{
+    el('wipe').disabled=true;
+    try{
+      const r=await chrome.runtime.sendMessage({type:'clear-activity'});
+      if(!r?.ok)throw Error(r?.error||'清理未完成');
+      last=remember=null;forget=false;
+      paintPlace();await renderGrants();
+      accessMessage('使用记录已清理。已下载文件和固定目录设置均已保留。');
+      toast('使用记录已清理');
+    }catch(e){accessMessage(e.message,true);toast(e.message,'error');}
+    finally{el('wipe').disabled=false;}
+  };
+  chrome.permissions.onAdded.addListener(()=>renderGrants());
+  chrome.permissions.onRemoved.addListener(()=>renderGrants());
+  renderGrants().catch(e=>accessMessage(e.message,true));
 }

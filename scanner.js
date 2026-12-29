@@ -35,6 +35,7 @@ export async function scanPage(opts) {
     if (/^https?:/i.test(url)) {
       const parsed=new URL(url);
       if (parsed.username || parsed.password) return '';
+      if(parsed.protocol==='http:'&&(!['localhost','127.0.0.1'].includes(parsed.hostname)||parsed.origin!==location.origin))return '';
       parsed.hash='';
       return parsed.href;
     }
@@ -55,7 +56,7 @@ export async function scanPage(opts) {
   const route=location.pathname.replace(/^\/[a-z]{2}(?:-[a-z]+)?\//i,'/');
   const author=/^\/users\/(\d+)(?:\/(?:artworks|illustrations|manga)(?:\/[^/]+)?)?\/?$/.exec(route);
   const search=/^\/tags\/[^/]+(?:\/(?:artworks|illustrations|manga))?\/?$/.test(route) || route==='/search.php';
-  if (isTop && o.quality==='hd' && location.hostname==='www.pixiv.net' && (author||search)) {
+  if (isTop && o.quality==='hd' && location.origin==='https://www.pixiv.net' && (author||search)) {
     const snapshot=location.href;
     const page={url:snapshot,title:document.title,workList:author?'author':'search',author:author?.[1]||''};
     const found=new Map();
@@ -121,7 +122,7 @@ export async function scanPage(opts) {
 
   // 作品页的 DOM 通常只包含第 1 张缩图。只读取当前作品的同源分图清单。
   // 用页面明确给出的地址和尺寸，不从缩略图路径猜图，也不把推荐区当作作品。
-  const art = isTop && o.quality==='hd' && location.hostname==='www.pixiv.net'
+  const art = isTop && o.quality==='hd' && location.origin==='https://www.pixiv.net'
     && /^\/(?:[a-z]{2}(?:-[a-z]+)?\/)?artworks\/(\d+)\/?$/i.exec(location.pathname);
   if (art) {
     const id = art[1];
@@ -137,8 +138,8 @@ export async function scanPage(opts) {
       } catch { return ''; }
     };
     try {
-      const response=await fetch('/ajax/illust/'+id+'/pages',{
-        credentials:'same-origin',signal:AbortSignal.timeout(18000),redirect:'error'
+      const response=await fetch('https://www.pixiv.net/ajax/illust/'+id+'/pages',{
+        credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000),redirect:'error'
       });
       if (!response.ok) throw new Error('HTTP '+response.status);
       const data=await response.json();
