@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>选择本批保存位置 · 批量图片下载器</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="choose.css">
+</head>
+<body>
+<main>
+  <header><img src="icons/icon128.png" width="42" height="42" alt="">批量图片下载器</header>
+  <h1 id="heading">选择本批保存位置</h1>
+  <p id="details">正在读取本次选择…</p>
+  <section id="card" hidden>
+    <div class="summary">
+      <i data-icon="folder" aria-hidden="true"></i>
+      <div>
+        <span id="prompt">上次使用</span>
+        <strong id="folder"></strong>
+      </div>
+    </div>
+    <p id="relative"></p>
+    <div class="actions">
+      <button type="button" id="useLast" class="primary" data-icon="download" hidden>保存到这里</button>
+      <button type="button" id="browse" class="line" data-icon="folder">浏览并下载</button>
+    </div>
+  </section>
+  <p id="explain">只为本批次选择一次。重名文件会另存，取消后不会提交下载。</p>
+  <p id="feedback" role="status" hidden></p>
+  <footer><button type="button" id="cancel">取消本次下载</button><button hidden id="close" type="button" class="primary">关闭此页</button></footer>
+</main>
+<script type="module" src="ui.js"></script>
+<script type="module" src="choose.js"></script>
+</body>
+</html>

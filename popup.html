@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>批量图片下载器</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<div class="app">
+  <header class="head">
+    <img class="logo" src="icons/icon128.png" alt="" width="48" height="48">
+    <div class="titles">
+      <h1 title="批量图片下载器">图片下载</h1>
+      <p id="siteLabel" class="sub">正在读取当前页面…</p>
+    </div>
+    <div class="head-actions">
+      <button id="managerBtn" class="mini" data-icon="external" title="在新标签页展开图库">图库</button>
+      <div class="action-pair">
+      <button id="scrollBtn" data-icon="scan" aria-label="滚动扫描" title="滚动加载长页并重新扫描"><span>滚动扫描</span></button>
+      <button id="rescanBtn" data-icon="refresh" aria-label="重新扫描" title="重新扫描当前页面"><span>重新扫描</span></button>
+      </div>
+      <button id="taskToggle" data-icon="panel" aria-controls="tasks" aria-expanded="true" title="显示或收起下载任务" aria-label="下载任务"><span>任务栏</span><b id="taskBadge" hidden></b></button>
+      <div class="action-pair">
+      <button id="themeBtn" class="icon-btn" data-icon="moon" title="切换主题" aria-label="切换主题"></button>
+      <button id="optionsBtn" class="icon-btn" title="设置" aria-label="设置" data-icon="gear"></button>
+      </div>
+    </div>
+  </header>
+  <div class="workspace">
+    <div class="collection">
+      <div class="tools">
+        <div id="workTools" hidden>
+          <div class="work-tabs" role="group" aria-label="筛选作品">
+            <button data-view="all" aria-pressed="true">全部作品</button>
+            <button data-view="multi" aria-pressed="false">多页作品</button>
+            <button data-view="picked" aria-pressed="false">已选</button>
+          </div>
+          <button type="button" id="selectInPage" data-icon="external" title="回到网页，在作品封面上勾选">网页勾选</button>
+        </div>
+        <div class="search-row">
+          <div class="query">
+            <label class="search-box" data-icon="search">
+              <input id="search" class="search" type="search" aria-label="搜索当前列表" autocomplete="off" placeholder="搜索文件名、域名或网址">
+            </label>
+            <label class="select-field source-field" data-icon="layers"><select id="quality" title="切换后重新扫描" aria-label="图片来源">
+        <option value="hd">优先高清</option><option value="current">当前显示图</option><option value="all">各分辨率</option>
+      </select></label>
+            <button id="filterBtn" class="line" data-icon="filter" aria-label="筛选和排序" aria-controls="imageFilters" aria-expanded="false">筛选</button>
+          </div>
+          <section id="imageFilters" aria-label="筛选和排序">
+            <div class="dimensions">
+              <label title="最小宽度，单位为像素">宽 <input id="minW" aria-label="最小宽度" type="number" min="0" step="50" inputmode="numeric" placeholder="不限"></label>
+              <i>×</i>
+              <label title="最小高度，单位为像素">高 <input id="minH" aria-label="最小高度" type="number" min="0" step="50" inputmode="numeric" placeholder="不限"></label>
+            </div>
+            <label class="select-field"><select id="typeSel" title="按格式筛选">
+        <option value="">全部类型</option>
+        <option value="jpg">JPEG</option>
+        <option value="png">PNG</option>
+        <option value="gif">GIF</option>
+        <option value="webp">WebP</option>
+        <option value="svg">SVG</option>
+        <option value="avif">AVIF</option>
+        <option value="other">其他</option><option value="unknown">未知</option>
+      </select></label>
+            <label class="select-field"><select id="sortSel" title="排序方式">
+        <option value="page">页面顺序</option>
+        <option value="area-desc">尺寸 ↓</option>
+        <option value="area-asc">尺寸 ↑</option>
+      </select></label>
+            <button id="resetFilters" class="icon-btn" data-icon="reset" title="重置尺寸、格式和排序" aria-label="重置筛选"></button>
+          </section>
+        </div>
+        <section id="workPager" hidden aria-label="Pixiv 翻页">
+          <div class="pager-actions">
+            <button type="button" data-icon="plus" id="pageMore" title="补齐当前列表并追加下一页，保留选择">追加下一页</button>
+            <button type="button" data-icon="play" id="pageAuto" title="在独立图库中连续加载，随时可以停止">自动翻页</button>
+            <button type="button" data-icon="user" id="authorAll" hidden title="一次提交这位画师的全部可访问静态插画和漫画，包含未勾选及其他页的作品">下载画师全部</button>
+          </div>
+          <span id="pagerText" role="status"></span>
+        </section>
+        <div id="artistNotice" role="status" hidden></div>
+      </div>
+      <section class="bar" aria-label="选择工具">
+        <span id="count" class="count"></span>
+        <div class="bar-left">
+          <button id="selectAll" data-icon="all">全选</button>
+          <button id="invert" data-icon="invert">反选</button>
+          <button id="clearSel">清空</button>
+          <i class="divider"></i>
+          <button id="copyBtn" data-icon="copy">复制链接</button>
+        </div>
+        <div class="display-tools">
+          <button id="infoBtn" class="icon-btn" data-icon="info" aria-label="常显名称与尺寸" aria-pressed="false" title="显示图片信息"></button>
+        <div class="size-tools">
+          <i class="divider"></i>
+          <label class="grid-size" data-icon="grid" title="调节缩略图大小">
+            <input type="range" id="sizeSlider" min="128" max="288" step="8" value="176" aria-label="缩略图大小">
+          </label>
+          <button id="fitBtn" class="icon-btn" data-icon="expand" title="切换缩略图填充方式" aria-label="填满缩略图" aria-pressed="false"></button>
+        </div>
+        </div>
+      </section>
+      <main id="grid" aria-label="图片列表" class="grid"></main>
+      <div id="empty" class="empty" hidden></div>
+      <div class="dock">
+      <div id="compact" class="compact" hidden>
+        <progress id="quickBar" aria-label="下载进度" max="1" value="0"></progress>
+        <span id="quickProgress"></span>
+        <button class="mini" id="quickRetry" hidden>重试失败项</button>
+      </div>
+      <footer class="foot">
+        <div class="selection">
+          <div id="stack" data-icon="layers" aria-hidden="true"></div>
+          <div><span id="summary" class="summary" aria-live="polite">已选 0 张</span>
+          <button id="savePath" type="button" aria-label="更改保存位置" hidden></button></div>
+        </div>
+        <div class="foot-actions">
+          <button id="cancelBtn" class="ghost" hidden>取消队列</button>
+          <button id="downloadBtn" data-icon="download" class="primary" disabled>下载选中</button>
+        </div>
+      </footer>
+      </div>
+    </div>
+
+    <button type="button" id="taskShade" aria-label="关闭下载任务" tabindex="-1" hidden></button>
+    <aside class="tasks" id="tasks" aria-label="下载任务" hidden>
+      <div class="task-heading">
+        <h2 data-icon="tasks">下载任务</h2>
+        <button id="clearJobs">清除记录</button>
+        <button id="closeTasks" class="icon-btn" data-icon="close" aria-label="收起任务栏"></button>
+      </div>
+      <div class="progress-panel">
+        <div class="ring" aria-hidden="true">
+          <svg viewBox="0 0 88 88" fill="none"><circle cx="44" cy="44" r="39"/><circle id="arc" cx="44" cy="44" r="39" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
+          <span id="ringIcon" data-icon="download"></span>
+        </div>
+        <div class="total">
+          <div class="task-state" id="taskState">下载进度</div>
+          <strong id="progressText">暂无任务</strong><span id="percent"></span>
+        </div>
+        <progress id="progress" aria-label="下载队列进度" value="0" max="1"></progress>
+      </div>
+      <div class="metrics">
+        <div>等待中<b id="queued">0</b></div>
+        <div>进行中<b id="running">0</b></div>
+        <div>已保存<b id="done">0</b></div>
+        <div>已去重<b id="duplicate">0</b></div>
+        <div>失败<b id="failed">0</b></div>
+        <div>已取消<b id="cancelled">0</b></div>
+      </div>
+      <p id="statusNote"></p>
+      <div class="task-heading" id="failureHeading" hidden>
+        <h3>未完成</h3><button class="mini" id="retryBtn">重试失败项</button>
+      </div>
+      <div id="failures"></div>
+      <details id="workReport" hidden open><summary>按作品查看</summary><div id="workProgress"></div></details>
+      <div id="liveList"></div>
+      <section class="shortcuts">
+        <h3 data-icon="key">快捷操作</h3>
+        <div>连续选择<span><kbd>Shift</kbd> + 点击</span></div>
+        <div>预览时勾选<kbd>空格</kbd></div>
+        <div>切换预览<span><kbd>←</kbd> <kbd>→</kbd></span></div>
+        <div class="parts-help">作品内翻页<span><kbd>↑</kbd> <kbd>↓</kbd></span></div>
+        <div>关闭预览<kbd>Esc</kbd></div>
+      </section>
+      <p class="help-note" data-icon="info">关闭图库后，已提交的下载会在后台继续。</p>
+    </aside>
+  </div>
+  <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="图片预览" hidden>
+    <canvas id="aura" width="44" height="32" aria-hidden="true"></canvas>
+    <div id="viewerStage" class="viewer-stage">
+      <div id="viewerCanvas"><img id="viewerImg" alt=""></div>
+      <span id="viewerLoading" hidden>正在加载原图…</span>
+      <div id="viewerFallback" class="viewer-fallback" hidden>
+        <strong>暂时无法预览</strong><span>请检查网络和作品访问权限。</span>
+      </div>
+      <span id="viewerIdx" class="viewer-idx"></span>
+      <button id="viewerPrev" data-icon="left" class="viewer-nav prev" aria-label="上一个" title="上一张（←）"></button>
+      <button id="viewerNext" data-icon="right" class="viewer-nav next" aria-label="下一个" title="下一张（→）"></button>
+      <button id="viewerClose" data-icon="close" class="viewer-close" aria-label="关闭预览" title="关闭（Esc）"></button>
+    </div>
+    <div class="viewer-info">
+      <div class="viewer-text">
+        <div id="viewerName" class="viewer-name"></div>
+        <div id="viewerMeta"></div>
+        <div id="viewerUrl" class="viewer-url"></div>
+      </div>
+      <div id="strip" role="group" aria-label="相邻图片" hidden></div>
+      <div id="parts" hidden>
+        <button id="partPrev" class="mini" data-icon="left">上一页</button><strong id="partLabel"></strong>
+        <button id="partNext" class="mini" data-icon="right">下一页</button>
+      </div>
+      <div class="viewer-actions">
+        <button id="viewerPick" class="mini" data-icon="all" title="空格键也可以">选中这张</button>
+        <button id="viewerOpen" class="mini" data-icon="expand">打开原图</button>
+        <button id="viewerDownload" class="primary" data-icon="download">下载这张</button>
+      </div>
+      <div class="viewer-tip">← → 翻页　空格 选中／取消　Esc 关闭</div>
+    </div>
+  </div>
+  <div role="status" id="toast" class="toast" hidden></div>
+</div>
+<script type="module" src="ui.js"></script>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

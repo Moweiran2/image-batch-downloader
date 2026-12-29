@@ -1,0 +1,1551 @@
+import {loadLocation,locationLabel} from './directory.js';
+import {openList,snapshotList,savedItems,saveItems,listenSelection,description,advance} from './pager.js';
+/**
+ * 弹出窗：扫描页面图片 → 筛选 / 选择 → 交给后台批量下载。
+ */
+
+import {
+  loadSettings,
+  loadUi,
+  saveUi,
+  extFromUrl,
+  basenameFromUrl,
+  siteFromUrl, baseFolder,
+} from './lib.js';
+import { scanPage } from './scanner.js';
+
+const params = new URLSearchParams(location.search);
+const manager = params.has('tab');
+const sourceId = manager ? Number(params.get('tab')) : null;
+const PAGE_SIZE = manager ? 180 : 90;
+let shownCount = PAGE_SIZE, anchor = null, lastStatus='';
+if (manager) {
+  document.documentElement.classList.add('manager');
+  document.title='图片管理 · 批量图片下载器';
+}
+const el = (id) => document.getElementById(id);
+
+const state = {
+  settings: null,
+  tab: null,
+  page: null,
+  raw: [],
+  workMode:'all',pager:null,artistReading:false,
+  view: [],
+  selected: new Set(),
+  busy: false,
+  limited: false,
+  statusTimer: 0,
+  uiTimer: 0,
+  toastTimer: 0,
+};
+
+// 视图偏好单独存放，不覆盖搜索条件或下载设置。
+const narrow=matchMedia('(max-width: 1000px)');
+let galleryLayout={},returnTo;
+async function initLayout(){
+  galleryLayout=(await chrome.storage.local.get('galleryLayout')).galleryLayout||{};
+  const info=el('infoBtn');
+  function showInfo(on){
+    document.documentElement.classList.toggle('show-info',on);
+    info.setAttribute('aria-pressed',String(on));
+    info.title=on?'仅在悬停时显示信息':'常显名称、尺寸或作者';
+  }
+  showInfo(galleryLayout.info===true);
+  info.onclick=()=>{
+    const on=info.getAttribute('aria-pressed')!=='true';
+    showInfo(on);
+    keepLayout({info:on});
+  };
+  // 让末行始终能滚动到悬浮栏上方，包括出现重试或取消操作时。
+  const dock=document.querySelector('.dock');
+  const bottom=new ResizeObserver(()=>{
+    document.querySelector('.collection').style.setProperty('--dock-height',dock.offsetHeight+'px');
+  });
+  bottom.observe(dock);
+  el('grid').addEventListener('load',event=>{
+    if(state.selected.has(event.target.dataset?.item))scheduleStack();
+  },true);
+  const slider=el('sizeSlider');
+  slider.value=String(galleryLayout.tile||176);
+  function updateSize(){
+    const size=Number(slider.value);
+    document.querySelector('.app').style.setProperty('--tile',size+'px');
+    slider.style.setProperty('--pos',((size-128)/160*100)+'%');
+    slider.setAttribute('aria-valuetext','最小宽度 '+size+' 像素');
+  }
+  slider.oninput=updateSize;
+  slider.onchange=()=>keepLayout({tile:Number(slider.value)});
+  updateSize();
+  el('fitBtn').onclick=()=>{
+    const fit=document.documentElement.dataset.fit==='fill'?'fit':'fill';
+    keepLayout({fit});
+    updateFit();
+  };
+  el('filterBtn').onclick=()=>{
+    el('filterBtn').setAttribute('aria-expanded',String(document.body.classList.toggle('filters-open')));
+  };
+  el('resetFilters').onclick=()=>{
+    for(const k of ['minW','minH','typeSel'])el(k).value='';
+    el('sortSel').value='page';
+    onFilterInput();
+  };
+  const refreshPanel=()=>togglePanel(manager && !narrow.matches && galleryLayout.tasks!==false);
+  el('taskToggle').onclick=()=>{
+    const open=el('tasks').hidden;
+    if(!narrow.matches)keepLayout({tasks:open});
+    togglePanel(open);
+    if(narrow.matches&&open)el('closeTasks').focus();
+  };
+  el('closeTasks').onclick=el('taskShade').onclick=()=>{
+    togglePanel(false);
+    el('taskToggle').focus();
+  };
+  document.addEventListener('keydown',e=>{
+    if(!el('viewer').hidden)return;
+    if(e.key==='Escape'&&manager&&narrow.matches&&!el('tasks').hidden){
+      e.preventDefault();el('closeTasks').click();
+    }
+  });
+  narrow.addEventListener('change',refreshPanel);
+  refreshPanel();
+}
+function keepLayout(patch){
+  Object.assign(galleryLayout,patch);
+  chrome.storage.local.set({galleryLayout}).catch(()=>{});
+}
+function togglePanel(open){
+  el('tasks').hidden=!open;
+  el('taskToggle').setAttribute('aria-expanded',String(open));
+  el('taskShade').hidden=!open||!narrow.matches;
+  document.querySelector('.collection').inert=!el('taskShade').hidden;
+}
+function updateFit(){
+  const fill=galleryLayout.fit?galleryLayout.fit==='fill':workMode();
+  document.documentElement.dataset.fit=fill?'fill':'fit';
+  el('fitBtn').setAttribute('aria-pressed',String(fill));
+  el('fitBtn').title=fill?'改为显示完整缩略图':'让缩略图填满画面';
+}
+function updatePath(){
+  const node=el('savePath');
+  node.hidden=true;
+  const place=state.location;
+  if(!place||!state.page?.url)return;
+  const folder=baseFolder(state.settings,place,state.page.url);
+  const suffix=place.namedPixiv&&(workMode()||state.page.artwork)?'画师名 / 作品名':workMode()?'作品编号':'';
+  const path=[locationLabel(place),folder.split('/').join(' / '),suffix].filter(Boolean).join(' / ');
+  node.textContent=manager?path:locationLabel(place);
+  node.title=path+' · 点击修改保存位置';
+  node.hidden=false;
+}
+async function refreshLocation(){
+  const [place,settings]=await Promise.all([loadLocation(),loadSettings()]);
+  state.location=place;
+  state.settings.folderTemplate=settings.folderTemplate;
+  updatePath();
+}
+function paintStatus(s,finished){
+  const busy=s.pending||s.artist?.reading;
+  const kind=busy?'busy':s.failed||s.warning?'error':s.cancelled?'partial':s.total?'done':'idle';
+  const text={idle:'下载进度',busy:'正在下载',error:'有未完成的任务',partial:'本轮已结束',done:'下载完成'};
+  el('tasks').dataset.status=kind;
+  el('tasks').classList.toggle('reading',!!(s.unresolved||s.artist?.reading));
+  el('ringIcon').dataset.icon=({done:'check',error:'info',partial:'stop'})[kind]||'download';
+  el('arc').setAttribute('stroke-dashoffset',s.total?String(100-100*finished/s.total):'100');
+  el('taskState').textContent=s.artist?.reading?'正在读取画师清单':s.unresolved?'正在解析作品':text[kind];
+  const badge=el('taskBadge');
+  badge.hidden=!s.pending && !s.failed;
+  badge.textContent=String(s.pending||s.failed);
+  badge.title=s.pending?'待完成任务':'失败任务';
+  el('failed').classList.toggle('nonzero',!!s.failed);
+  el('done').classList.toggle('nonzero',!!s.done);
+  const quick=el('quickBar');
+  quick.max=s.total||1;
+  if(s.unresolved)quick.removeAttribute('value');
+  else quick.value=finished;
+  quick.style.setProperty('--bar',kind==='error'?'var(--bad)':kind==='done'?'var(--good)':'var(--solid)');
+}
+
+init().catch((err) => {
+  setSiteLabel('初始化失败');
+  showEmpty('初始化失败', String((err && err.message) || err));
+});
+
+async function init() {
+  state.settings = await loadSettings();
+  state.location=await loadLocation();
+  el('savePath').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('options.html#location')});
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if((area==='local'&&changes.locationRevision)||(area==='sync'&&changes.folderTemplate))
+      refreshLocation().catch(()=>toast('目录设置更新失败，请重新打开图库','error'));
+  });
+  const ui = await loadUi();
+  fillFilters(ui);
+  bindEvents();
+  listenSelection(()=>state.pager,receivePicks);
+  pollStatus();
+  state.statusTimer = setInterval(pollStatus, 750);
+
+  await initLayout();
+  el('managerBtn').hidden=manager;
+  el('quality').value=state.settings.quality;
+  if (manager) {
+    document.querySelector('h1').textContent='图库';
+    const token=params.get('snapshot');
+    if (token?.startsWith('view:')) {
+      const data=(await chrome.storage.session.get(token))[token];
+      await chrome.storage.session.remove(token);
+      if (data?.tabId===sourceId) {
+        state.tab={id:sourceId,url:data.page.url};
+        state.selected=new Set(data.selected);
+        el('quality').value=data.quality;
+        fillFilters(data.filters);
+        if(data.page?.workList) {
+          state.workMode=data.workMode || 'all';
+          state.restoredWork=true;
+          state.restoredPager=data.pager;
+        }
+        await consume([{result:{page:data.page,frame:'top',items:data.raw,limited:data.limited}}]);
+        if(params.get('auto')==='1')turnPages(true);
+        return;
+      }
+    }
+  }
+  await rescan(false);
+  if(manager && params.get('auto')==='1')turnPages(true);
+}
+
+function fillFilters(ui) {
+  const settings = state.settings;
+  const minW = ui.minWidth != null && ui.minWidth !== '' ? ui.minWidth : settings.minWidth;
+  const minH = ui.minHeight != null && ui.minHeight !== '' ? ui.minHeight : settings.minHeight;
+  el('minW').value = Number(minW) > 0 ? String(minW) : '';
+  el('minH').value = Number(minH) > 0 ? String(minH) : '';
+  el('typeSel').value='';
+  el('search').value='';
+  if (ui.type && el('typeSel').querySelector(`option[value="${ui.type}"]`)) {
+    el('typeSel').value = ui.type;
+  }
+  if (ui.sort) el('sortSel').value = ui.sort;
+  if (ui.search) el('search').value = ui.search;
+}
+
+
+function getFilters() {
+  return {minWidth:el('minW').value,minHeight:el('minH').value,type:el('typeSel').value,
+    sort:el('sortSel').value,search:el('search').value};
+}
+async function openManager(auto=false) {
+  const id=state.tab?.id;
+  if (!id) return toast('请先打开普通网页','error');
+  const token='view:'+crypto.randomUUID();
+  const url=new URL(chrome.runtime.getURL('popup.html'));
+  url.searchParams.set('tab',id);
+  if(auto===true)url.searchParams.set('auto','1');
+  if(state.pager)await state.pager.saving.catch(()=>{});
+  if (state.page) {
+    try {
+      await chrome.storage.session.set({[token]:{tabId:id,page:state.page,raw:state.raw,limited:state.limited,
+        selected:[...state.selected],pager:snapshotList(state.pager),workMode:state.workMode,quality:el('quality').value,filters:getFilters()}});
+      url.searchParams.set('snapshot',token);
+    } catch { /* 快照过大时在新标签页重新读取源标签 */ }
+  }
+  try { await chrome.tabs.create({url:url.href}); }
+  catch { await chrome.storage.session.remove(token); toast('无法打开图库','error'); }
+}
+function allowed(item) { return /^https?:/i.test(item.url); }
+async function taskAction(type,id) {
+  try {
+    const result=await chrome.runtime.sendMessage({type,id});
+    if (!result?.ok) throw new Error(result?.error || '操作失败');
+    if(result.choosing)return toast('请在新标签页确认本批保存位置');
+    if(type==='retry') toast('已重新排队 '+result.count+' 张','ok');
+    if(type==='cancel') toast('已取消 '+result.count+' 个等待任务','ok');
+    pollStatus();
+  } catch(e) { toast(e.message,'error'); }
+}
+function workMode(){ return !!state.page?.workList; }
+function chooseTab(view){
+  state.workMode=view;
+  for(const b of el('workTools').querySelectorAll('button[data-view]')) b.setAttribute('aria-pressed',String(b.dataset.view===view));
+}
+function showWorkControls(active) {
+  document.body.classList.toggle('work-mode',active);
+  el('imageFilters').hidden=active;
+  el('workTools').hidden=!active;
+  el('workPager').hidden=!active||!state.pager;
+  if(active)paintPager();
+  el('search').placeholder=active?'搜索标题、作者、作品编号':'搜索文件名、域名或网址';
+  updateFit();updatePath();
+  el('copyBtn').title=active?'复制所选作品链接':'复制所选图片链接';
+  el('quality').querySelector('option[value=hd]').textContent=active?'整部原图':'优先高清';
+  document.querySelector('h1').textContent=active?'作品集':manager?'图库':'图片下载';
+  el('scrollBtn').title=active?'滚动当前页面，补充已加载作品':'滚动扫描';
+}
+function workHeading(){
+  const kind=state.page.author?'作者 '+state.page.author:'搜索结果';
+  setSiteLabel('Pixiv · '+kind+' · 已载入 '+state.raw.length+' 部作品');
+}
+function paintPager(){
+  const p=state.pager;
+  if(!p)return;
+  const running=!!p.control;
+  el('authorAll').hidden=!p.ctx.author;
+  paintAuthor();
+  el('pageMore').disabled=running||p.end;
+  el('pageAuto').disabled=p.end;
+  el('pageAuto').textContent=running?'停止翻页':p.paused?'继续翻页':p.end?'已加载完':'自动翻页';
+  el('pageAuto').dataset.running=String(running);
+  el('pagerText').textContent=description(p);
+  el('pagerText').classList.toggle('bad',!!p.error);
+  el('pagerText').title=p.error||'列表页码与作品内页码相互独立';
+  for(const id of ['scrollBtn','rescanBtn','quality','managerBtn'])el(id).disabled=running||state.busy;
+}
+function persistPicks(){
+  const pager=state.pager;
+  if(!pager)return;
+  const picked=state.raw.filter(w=>state.selected.has(w.url));
+  saveItems(pager,picked).catch(()=>toast('跨页勾选未保存，请减少本次选择后再试','error',5000));
+}
+function receivePicks(items){
+  if(!state.pager)return;
+  state.selected=new Set(items.map(w=>w.url));
+  const seen=new Set(state.raw.map(w=>w.url));
+  const extra=items.filter(w=>!seen.has(w.url));
+  if(extra.length || state.workMode==='picked'){
+    state.raw.push(...extra);
+    applyFilters();render();workHeading();
+  }else{
+    paintCards();updateCounts();paintViewerPick();
+  }
+}
+function acceptPage(items,animated,n){
+  const before=state.view.length;
+  const map=new Map(state.raw.map(w=>[w.workId,w]));
+  const excluded=new Set(animated);
+  const removed=state.raw.filter(w=>excluded.has(w.workId));
+  if(removed.length){
+    for(const w of removed){map.delete(w.workId);state.selected.delete(w.url);}
+  }
+  const additions=[];
+  let refilter=false;
+  for(const item of items){
+    if(!map.has(item.workId)){
+      item.listPage=n;
+      map.set(item.workId,item);
+      additions.push(item);
+    }else{
+      const old=map.get(item.workId);
+      if(!old.thumb)old.thumb=item.thumb;
+      if(item.userName)old.userName=item.userName;
+      if(item.owner)old.owner=item.owner;
+      if(item.name)old.name=item.name;
+      if(old.pages!==item.pages){
+        old.pages=item.pages;
+        const badge=el('grid').querySelector('[data-work="'+item.workId+'"] .work-count');
+        if(badge)badge.textContent=item.pages+' 页';
+        refilter=state.workMode==='multi';
+      }
+    }
+  }
+  state.raw=[...map.values()];
+  state.total=state.raw.length;
+  state.limited=false;
+  if(state.raw.length)state.page.problem='';
+  if(removed.length || !before || refilter){
+    if(removed.length)persistPicks();
+    applyFilters();render();
+  }else{
+    const term=el('search').value.trim().toLowerCase();
+    state.view.push(...additions.filter(w=>workMatches(w,term)));
+    const grid=el('grid');
+    grid.querySelector('.more-note')?.remove();
+    appendChunk(Math.min(before,shownCount));
+    updateCounts();
+  }
+  workHeading();
+}
+async function turnPages(auto){
+  const p=state.pager;
+  if(!p||p.end||state.busy)return;
+  if(p.control){p.control.abort();return;}
+  if(auto && !manager){await openManager(true);return;}
+  await advance(p,auto,state.settings.maxItems,acceptPage,paintPager);
+  if(p.error)toast(p.error,'error',5500);
+  else if(p.paused)toast('已暂停，当前选择保留。点「继续翻页」可接着加载。','ok');
+}
+function paintAuthor(){
+  const active=state.busyAuthors?.includes(state.pager?.ctx.author);
+  const btn=el('authorAll');
+  btn.disabled=!!state.artistReading || !!state.artistSending || !!active;
+  btn.textContent=active?'画师作品下载中':state.artistSending?'读取清单…':'下载画师全部';
+}
+async function downloadAuthor(){
+  if(!state.pager?.ctx.author || state.artistReading || state.artistSending)return;
+  state.artistSending=true;
+  paintAuthor();
+  try {
+    const result=await chrome.runtime.sendMessage({type:'download-author',pageUrl:state.page.url});
+    if(!result?.ok)throw Error(result?.error||'清单读取失败');
+    if(result.choosing)return toast('请在新标签页确认画师作品的保存位置');
+    toast(result.message+'，每部保存全部原图','ok',5000);
+  }catch(e){toast(e.message,'error',5500);}
+  finally {
+    state.artistSending=false;
+    paintAuthor();
+    pollStatus();
+  }
+}
+async function selectInPage(){
+  if(!state.pager || !state.raw.length || state.busy)return;
+  try {
+    await state.pager.saving;
+    const result=await chrome.runtime.sendMessage({type:'pixiv-picker',op:'open',
+      tabId:state.tab.id,pageUrl:state.page.url,items:state.raw});
+    if(!result?.ok)throw Error(result?.error||'请刷新当前作品列表');
+    if(manager)await chrome.tabs.update(state.tab.id,{active:true});
+    else window.close();
+  }catch(e){toast(e.message,'error');}
+}
+function bindEvents() {
+  el('selectInPage').onclick=selectInPage;
+  el('pageMore').onclick=()=>turnPages(false);
+  el('pageAuto').onclick=()=>turnPages(true);
+  el('authorAll').onclick=downloadAuthor;
+  for(const b of el('workTools').querySelectorAll('button[data-view]')) b.onclick=()=>{
+    chooseTab(b.dataset.view);
+    applyFilters();
+    render();
+  };
+  el('partPrev').onclick=()=>movePart(-1);
+  el('partNext').onclick=()=>movePart(1);
+  el('rescanBtn').addEventListener('click', () => rescan(false));
+  el('scrollBtn').addEventListener('click', () => rescan(true));
+  el('optionsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
+
+  el('managerBtn').onclick=openManager;
+  el('quality').onchange=()=>rescan(false);
+  el('quickRetry').onclick=el('retryBtn').onclick=()=>taskAction('retry');
+  el('clearJobs').onclick=()=>taskAction('clear');
+  el('cancelBtn').onclick=()=>taskAction(state.artistReading?'stop-author':'cancel');
+  el('copyBtn').onclick=async()=>{
+    const urls=(workMode()?state.raw:state.view).filter(i=>state.selected.has(i.url)).map(i=>i.url);
+    if (!urls.length) return toast('请先勾选图片');
+    try { await navigator.clipboard.writeText(urls.join('\n')); toast('已复制 '+urls.length+' 个链接','ok'); }
+    catch {toast('请允许剪贴板访问后再试','error');}
+  };
+
+  // 大图预览浮层
+  el('viewerImg').addEventListener('load',drawAura);
+  el('viewerClose').addEventListener('click', closeViewer);
+  el('viewerPrev').addEventListener('click', () => stepViewer(-1));
+  el('viewerNext').addEventListener('click', () => stepViewer(1));
+  el('viewerPick').addEventListener('click', () => {
+    const item = viewerItem();
+    if (item) setSelected(item.url, !state.selected.has(item.url));
+  });
+  el('viewerOpen').addEventListener('click', () => {
+    const item = viewerItem();
+    if (item?.original || item?.workId) {
+      const zoomed=el('viewerCanvas').classList.toggle('actual-size');
+      el('viewerOpen').textContent=zoomed?'适应窗口':'实际大小';
+    } else if (item) openOriginal(item.url);
+  });
+  el('viewerDownload').addEventListener('click', () => {
+    const item = viewerItem();
+    if (item) downloadItems([item]);
+  });
+  el('viewer').addEventListener('click', (event) => {
+    const target = event.target;
+    if (target === el('viewer') || target === el('viewerStage')) closeViewer();
+  });
+  document.addEventListener('keydown', onViewerKey);
+
+  el('selectAll').addEventListener('click', () => {
+    for (const item of state.view) if (allowed(item)) state.selected.add(item.url);
+    syncSelection();
+  });
+  el('invert').addEventListener('click', () => {
+    for (const item of state.view) {
+      if (!allowed(item)) continue;
+      if (state.selected.has(item.url)) state.selected.delete(item.url);
+      else state.selected.add(item.url);
+    }
+    syncSelection();
+  });
+  el('clearSel').addEventListener('click', () => {
+    state.selected.clear();
+    syncSelection();
+  });
+
+  el('downloadBtn').addEventListener('click', downloadSelected);
+  ['minW', 'minH'].forEach((id) => el(id).addEventListener('input', onFilterInput));
+  ['typeSel', 'sortSel'].forEach((id) => el(id).addEventListener('change', onFilterInput));
+  el('search').addEventListener('input', onFilterInput);
+
+  window.addEventListener('unload', () => {
+    clearInterval(state.statusTimer);
+    clearTimeout(state.uiTimer);
+    clearTimeout(state.toastTimer);
+  });
+}
+
+function onFilterInput() {
+  applyFilters();
+  render();
+  if(!workMode())rememberFilters();
+}
+
+/* ---------------------------- 扫描 ---------------------------- */
+
+function isRestrictedUrl(url) {
+  if (!url) return false;
+  const s = String(url);
+  return (
+    /^(chrome|edge|about|devtools|chrome-extension|edge-extension|view-source):/i.test(s) ||
+    /^https?:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com|microsoftedge\.microsoft\.com\/addons)/i.test(s)
+  );
+}
+
+async function rescan(withScroll) {
+  if (state.busy || state.pager?.control) return;
+  state.busy = true;
+  if(state.pager)await state.pager.saving.catch(()=>{});
+  setBusy(true);
+  setSiteLabel('正在扫描页面…');
+
+  try {
+
+    const tabs=manager ? [await chrome.tabs.get(sourceId)] : await chrome.tabs.query({active:true,currentWindow:true});
+    const tab = tabs && tabs[0];
+    if (!tab || typeof tab.id !== 'number') throw new Error('没有找到当前标签页');
+    state.tab = tab;
+
+    if (isRestrictedUrl(tab.url)) {
+      throw new Error('浏览器内部页面（edge://、扩展商店、PDF 阅读器等）不允许注入脚本');
+    }
+
+    const settings = state.settings = await loadSettings();
+    const opts = {
+      autoScroll: !!(withScroll || settings.autoScroll),
+      scrollDelay: settings.autoScrollDelay,
+      includeBackgrounds: settings.includeBackgrounds,
+      includeDataUrls: settings.includeDataUrls,
+      maxItems: settings.maxItems, quality:el('quality').value,
+    };
+
+    const listPage=opts.quality==='hd' && /^https:\/\/www\.pixiv\.net\/(?:[a-z-]+\/)?(?:tags\/|users\/\d+|search\.php)/i.test(tab.url);
+    const onlyWork=opts.quality==='hd' && /^https:\/\/www\.pixiv\.net\/(?:[a-z-]+\/)?artworks\/\d+/i.test(tab.url);
+    let frames = null;
+    try {
+      // 连 iframe 一起扫；个别子框架无权限时 Chrome 会跳过
+      frames = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: !onlyWork && !listPage },
+        func: scanPage,
+        args: [opts],
+      });
+    } catch (err) {
+      frames = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: scanPage,
+        args: [opts],
+      });
+    }
+
+    const work=frames.find(f=>f.result?.page?.artwork || f.result?.page?.workList);
+    if (onlyWork && !work) throw new Error('作品页已切换，请重新扫描');
+    await consume(work ? [work] : frames);
+  } catch (err) {
+    state.raw = [];
+    state.view = [];
+    state.selected.clear();
+    state.page = null;
+    state.pager=null;
+    showWorkControls(false);
+    setSiteLabel('无法扫描此页面');
+    showEmpty('无法扫描当前页面', explain(String((err && err.message) || err)));
+    updateCounts();
+  } finally {
+    state.busy = false;
+    setBusy(false);
+  }
+}
+
+async function consume(frames) {
+  const merged = new Map();
+  let limited = false;
+  let total = 0;
+  let page = null;
+
+  for (const frame of frames || []) {
+    const res = frame && frame.result;
+    if (!res || !Array.isArray(res.items)) continue;
+    if (res.frame === 'top' && res.page) page = res.page;
+    total += Number(res.total) || 0;
+    if (res.limited) limited = true;
+    for (const item of res.items) {
+      if (!item || !item.url) continue;
+      const prev = merged.get(item.url);
+      if (!prev) {
+        merged.set(item.url, { ...item });
+        continue;
+      }
+      const prevArea = (prev.width || 0) * (prev.height || 0);
+      const area = (item.width || 0) * (item.height || 0);
+      if (area > prevArea) merged.set(item.url, { ...item });
+    }
+  }
+
+  if (!page) {
+    page = {
+      url: (state.tab && state.tab.url) || '',
+      title: (state.tab && state.tab.title) || '',
+    };
+  }
+
+  const switched=!!page.workList!==workMode();
+  if (switched && !state.restoredWork) {
+    el('search').value='';
+    chooseTab('all');
+  }
+  const restored=state.restoredWork;
+  state.restoredWork=false;
+  const oldKey=state.pager?.key;
+  state.pager=page.workList?openList(page,state.tab.id,state.restoredPager):null;
+  state.restoredPager=null;
+  state.page = page;
+  if(state.pager){
+    if(!restored && oldKey!==state.pager.key){
+      state.selected.clear();
+      chooseTab('all');
+    }
+    const saved=await savedItems(state.pager);
+    if(saved){
+      state.selected=new Set(saved.map(w=>w.url));
+      for(const w of saved)if(!merged.has(w.url))merged.set(w.url,w);
+    }
+    if(merged.size)page.problem='';
+  }
+  showWorkControls(workMode());
+  chooseTab(state.workMode);
+
+  const maximum=state.settings.maxItems;
+  state.raw=state.pager?[...merged.values()]:Array.from(merged.values()).slice(0,maximum);
+  state.limited=limited || (!state.pager && merged.size>maximum);
+  anchor=null;
+  state.total = Math.max(total, state.raw.length);
+
+  const alive = new Set(state.raw.map((item) => item.url));
+  state.selected = new Set([...state.selected].filter((url) => alive.has(url)));
+
+  applyFilters();
+  render();
+
+  const host = hostLabel(page.url);
+  const title = (page.title || '').slice(0, 60);
+  if(page.workList) {
+    workHeading();
+    return;
+  }
+  if (page.artwork) {
+    const amount=page.pageCount ? state.raw.length+' / '+page.pageCount+' 页' : '暂不可用';
+    setSiteLabel('Pixiv · 当前作品原图 '+amount+' · '+page.artwork+(page.incomplete?' · 部分页缺少原图':''));
+    return;
+  }
+  setSiteLabel(title ? `${title} · ${host}` : host);
+
+}
+/* ---------------------------- 筛选 / 渲染 ---------------------------- */
+
+function workMatches(item,keyword){
+  if(state.workMode==='multi' && item.pages<2)return false;
+  if(state.workMode==='picked' && !state.selected.has(item.url))return false;
+  return !keyword || [item.name,item.userName,item.workId,item.owner].join(' ').toLowerCase().includes(keyword);
+}
+function applyFilters() {
+  if (!el('viewer').hidden) closeViewer();
+  const minW = parseNum(el('minW').value);
+  const minH = parseNum(el('minH').value);
+  const type = el('typeSel').value;
+  const keyword = el('search').value.trim().toLowerCase();
+  const sort = el('sortSel').value;
+
+  const view = state.raw.filter((item) => {
+    if(item.workId)return workMatches(item,keyword);
+    if (minW > 0 && item.width > 0 && item.width < minW) return false;
+    if (minH > 0 && item.height > 0 && item.height < minH) return false;
+
+    if (type) {
+      const ext = extFromUrl(item.url);
+
+      if (type==='unknown') { if (ext) return false; }
+      else if (type==='other') { if (!ext || ['jpg','png','gif','webp','svg','avif'].includes(ext)) return false; }
+      else if (ext!==type) return false;
+    }
+
+    if (keyword && (item.name + ' ' + item.url).toLowerCase().indexOf(keyword) === -1) return false;
+    return true;
+  });
+
+  if (!workMode() && sort === 'area-desc') view.sort((a, b) => (b.width * b.height) - (a.width * a.height));
+  else if (!workMode() && sort === 'area-asc') view.sort((a, b) => (a.width * a.height) - (b.width * b.height));
+
+  shownCount=PAGE_SIZE;
+  anchor=null;
+  state.view = view;
+
+  const visible = new Set(view.map((item) => item.url));
+  if(!workMode()) state.selected = new Set([...state.selected].filter((url) => visible.has(url)));
+}
+
+function render() {
+  const grid = el('grid');
+  thumbObserver.disconnect();
+  grid.textContent = '';
+
+  if (state.view.length === 0) {
+    grid.hidden = true;
+    if (state.page?.problem) {
+      showEmpty(workMode()?'未找到作品':'未能取得作品原图',state.page.problem);
+    } else if (state.raw.length === 0) {
+      showEmpty(
+        '没有找到图片',
+        '试试工具栏上的「滚动扫描」，或等网页加载完成后重新扫描。'
+      );
+    } else {
+      if(workMode()) showEmpty('暂无匹配作品','试试切回「全部作品」，或清空关键词。');
+      else showEmpty('没有符合筛选条件的图片', '试试放宽「最小尺寸 / 类型 / 关键字」这些筛选条件。');
+    }
+    updateCounts();
+    return;
+  }
+
+  grid.hidden = false;
+  el('empty').hidden = true;
+
+
+  grid.scrollTop=0;
+  appendChunk(0);
+  updateCounts();
+}
+function appendChunk(offset) {
+  const grid=el('grid');
+  const frag=document.createDocumentFragment();
+  for (const item of state.view.slice(offset,shownCount)) frag.appendChild(buildCard(item));
+  if (state.view.length>shownCount) {
+    const more=document.createElement('button');
+    more.className='mini more-note';
+    more.textContent='加载更多 · 已显示 '+shownCount+' / '+state.view.length+(workMode()?' 部':' 张');
+    more.onclick=()=>{
+      more.remove();
+      const previous=shownCount;
+      shownCount+=PAGE_SIZE;
+      appendChunk(previous);
+    };
+    frag.appendChild(more);
+  }
+  grid.appendChild(frag);
+}
+const thumbObserver=new IntersectionObserver(entries=>{
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const img=entry.target;
+    thumbObserver.unobserve(img);
+    if (img.isConnected) img.loadThumbnail?.();
+  }
+},{root:el('grid'),rootMargin:'180px'});
+
+async function retryPreview(img,item,url=item.url,request=img.dataset.request) {
+  if (!allowed(item) || !url || !img.isConnected) return false;
+  try {
+    const res=await chrome.runtime.sendMessage({type:'preview',url,pageUrl:item.origin||state.page.url,large:img.id==='viewerImg'});
+    if (!res?.ok) return false;
+    try {
+      if (!img.isConnected || img.dataset.item!==item.url || img.dataset.request!==request) return false;
+      img.src=res.url;
+      await img.decode();
+      return img.naturalWidth>0 && img.dataset.request===request;
+    } finally {chrome.runtime.sendMessage({type:'release-preview',url:res.url}).catch(()=>{});}
+  } catch {return false;}
+}
+async function pixivThumbnail(img,item,thumb) {
+  if(item.workId && !item.thumb){
+    try {
+      const data=await chrome.runtime.sendMessage({type:'work-pages',workId:item.workId,cover:true});
+      if(!img.isConnected)return;
+      if(data.ok){
+        item.thumb=data.thumb;
+        item.preview=data.preview;
+        item.pages=data.count;
+        thumb.querySelector('.work-count').textContent=item.pages+' 页';
+        updateCounts();
+      }
+    } catch {}
+  }
+  for (const url of new Set([item.thumb,item.preview].filter(Boolean))) {
+    if (!img.isConnected || await retryPreview(img,item,url)) return;
+  }
+  if (img.isConnected) {
+    img.remove();
+    thumb.classList.add('broken');
+  }
+}
+async function pixivLarge(img,item,request,owner=item) {
+  const loading=el('viewerLoading');
+  loading.hidden=false;
+  const current=()=>img.dataset.request===request && viewerItem()===owner;
+  for (const url of new Set([item.url,item.preview].filter(Boolean))) {
+    const ok=await retryPreview(img,item,url,request);
+    if (!current()) return;
+    if (!ok) continue;
+    loading.hidden=true;
+    img.hidden=false;
+    const exact=url===item.url && img.naturalWidth===item.width && img.naturalHeight===item.height;
+    const desc=exact?'原图':'预览图 '+img.naturalWidth+'×'+img.naturalHeight+'，下载仅接受原图';
+    el('viewerMeta').textContent='P'+item.number+' · '+item.width+'×'+item.height+' · '+desc;
+    el('viewerOpen').disabled=false;
+    return;
+  }
+  if (!current()) return;
+  loading.hidden=true;
+  el('viewerFallback').hidden=false;
+}
+function chooseRange(item,on,shift) {
+  if (!allowed(item)) return toast('内联图仅供预览');
+  const left=state.view.findIndex(i=>i.url===anchor);
+  const right=state.view.indexOf(item);
+  if (shift && left>=0 && right>=0) {
+    for(const i of state.view.slice(Math.min(left,right),Math.max(left,right)+1)) {
+      if (!allowed(i)) continue;
+      if(on) state.selected.add(i.url); else state.selected.delete(i.url);
+    }
+    syncSelection();
+  } else setSelected(item.url,on);
+  anchor=item.url;
+}
+function buildCard(item) {
+  const card = document.createElement('div');
+  card.className = 'card' + (state.selected.has(item.url) ? ' selected' : '');
+  card.dataset.url = item.url;
+  card.title = '点击圆圈或名称勾选，按住 Shift 连选';
+
+  const thumb = document.createElement('div');
+  thumb.className = 'thumb';
+  thumb.title = displayName(item)+' · 点击预览';
+  thumb.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openViewer(item.url);
+  });
+
+  const img = document.createElement('img');
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.alt = '';
+  img.dataset.item=item.url;
+  img.referrerPolicy='no-referrer';
+  if (item.original || item.workId) {
+    img.loading='eager';
+    img.loadThumbnail=()=>pixivThumbnail(img,item,thumb);
+    thumbObserver.observe(img);
+  } else {
+    img.addEventListener('error',async()=>{
+      if (await retryPreview(img,item)) return;
+      img.remove();
+      thumb.classList.add('broken');
+    },{once:true});
+    img.onload=()=>{
+      if (!item.width || item.from==='bg') { item.width=img.naturalWidth; item.height=img.naturalHeight; dimEl.textContent=dimensionText(item); }
+    };
+    img.src=item.url;
+  }
+  thumb.appendChild(img);
+  if(item.workId){
+    card.dataset.work=item.workId;
+    if(item.listPage)card.dataset.listPage=String(item.listPage);
+    card.classList.add('work-card');
+    const badge=document.createElement('span');
+    badge.className='work-count';
+    badge.dataset.icon='layers';
+    badge.textContent=item.pages+' 页';
+    thumb.appendChild(badge);
+  }
+
+  const zoom = document.createElement('button');
+  zoom.type = 'button';
+  zoom.className = 'zoom-btn';
+  zoom.dataset.icon='search';
+  zoom.setAttribute('aria-label','预览 '+displayName(item));
+  zoom.title = '预览大图';
+  zoom.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openViewer(item.url);
+  });
+  thumb.appendChild(zoom);
+
+  const pick = document.createElement('input');
+  pick.type = 'checkbox';
+  pick.className = 'pick';
+  pick.checked = state.selected.has(item.url);
+  pick.disabled=!allowed(item);
+  pick.setAttribute('aria-label','选择 '+displayName(item));
+  pick.addEventListener('click', e=>{e.stopPropagation(); chooseRange(item,pick.checked,e.shiftKey);});
+
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'open-link';
+  open.hidden=!allowed(item) || !!item.original || !!item.workId;
+  open.dataset.icon='external';
+  open.setAttribute('aria-label','在新标签页中打开原图');
+  open.title = '在新标签页打开原图';
+  open.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openOriginal(item.url);
+  });
+
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+
+  const nameEl = document.createElement('span');
+  nameEl.className = 'name';
+  nameEl.textContent = displayName(item);
+  nameEl.title = item.workId ? displayName(item) : item.url.length > 240 ? `${item.url.slice(0, 240)}…` : item.url;
+
+  const dimEl = document.createElement('span');
+  dimEl.className = 'dim';
+  dimEl.textContent = dimensionText(item);
+  dimEl.title=dimEl.textContent;
+
+  meta.appendChild(nameEl);
+  meta.appendChild(dimEl);
+
+  card.appendChild(thumb);
+  card.appendChild(pick);
+  card.appendChild(open);
+  card.appendChild(meta);
+
+  card.addEventListener('click', (event) => {
+    const tag = event.target && event.target.localName;
+    if (tag === 'input' || tag === 'button' || tag === 'img') return;
+    chooseRange(item,!state.selected.has(item.url),event.shiftKey);
+  });
+
+  return card;
+}
+
+function displayName(item) {
+  if(item.workId)return item.name;
+  const ext = extFromUrl(item.url);
+  const base = item.name ? item.name : basenameFromUrl(item.url);
+  return ext ? `${base.replace(/\.(jpg|jpeg|gif|png|webp|svg|ico|bmp|avif|tiff?)$/i,'')}.${ext}` : base;
+}
+
+function dimensionText(item) {
+  if(item.workId) return [item.userName, '#'+item.workId].filter(Boolean).join(' · ');
+  const ext = extFromUrl(item.url).toUpperCase() || '未知';
+  const size = item.width > 0 && item.height > 0 ? `${item.width}×${item.height}` : '尺寸未知';
+  if (item.original) return 'P'+item.number+' · '+size+' · 原图';
+  const extra = !allowed(item) ? ' · 仅预览' : item.hd ? ' · 高清候选' : item.from === 'bg' ? ' · 背景图' : '';
+  return `${size} · ${ext}${extra}`;
+}
+
+// 从已经解码的缩略图绘制最多三张叠片。只绘制，不读取像素，也不再次请求图片。
+let stackFrame=0,stackImages=[];
+function scheduleStack(){
+  if(stackFrame)return;
+  stackFrame=requestAnimationFrame(()=>{
+    stackFrame=0;
+    const images=[];
+    if(state.selected.size){
+      for(const card of el('grid').querySelectorAll('.selected')){
+        const img=card.querySelector('.thumb img');
+        if(img?.complete && img.naturalWidth>0 && img.naturalHeight>0)images.push(img);
+        if(images.length===3)break;
+      }
+    }
+    if(images.length===stackImages.length && images.every((img,i)=>img===stackImages[i]))return;
+    stackImages=images;
+    const stack=el('stack');
+    stack.replaceChildren();
+    for(const img of images){
+      const tile=document.createElement('canvas');
+      tile.width=tile.height=88;
+      const side=Math.min(img.naturalWidth,img.naturalHeight);
+      const context=tile.getContext('2d');
+      if(!context)continue;
+      try{
+        context.drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,88,88);
+        stack.appendChild(tile);
+      }catch{/* 某些格式没有可用的绘制帧，保留默认图标。 */}
+    }
+  });
+}
+
+function updateCounts() {
+  scheduleStack();
+  const filters=parseNum(el('minW').value)||parseNum(el('minH').value)||el('typeSel').value||el('sortSel').value!=='page';
+  el('filterBtn').classList.toggle('active',!!filters);
+  el('resetFilters').disabled=!filters;
+  const selected = state.selected.size;
+  el('invert').disabled=!state.view.length;
+  el('clearSel').disabled=!selected;
+  el('selectAll').disabled=!state.view.length;
+  if(workMode()){
+    const chosen=state.raw.filter(i=>state.selected.has(i.url));
+    const pages=chosen.reduce((n,i)=>n+i.pages,0);
+    el('selectInPage').disabled=!state.raw.length || !state.pager;
+    el('count').textContent=(state.view.length===state.raw.length?'':state.view.length+' / ')+state.raw.length+' 部作品';
+    el('selectAll').title='选择当前列表中的 '+state.view.length+' 部作品';
+    el('copyBtn').disabled=!selected;
+    el('summary').textContent='已选 '+selected+' 部'+(selected?' · 约 '+pages+' 页':'')+(state.limited?' · 已达上限':'');
+    if(!state.submitting)el('downloadBtn').textContent='下载全部原图';
+    el('downloadBtn').disabled=!selected || !!state.submitting;
+    return;
+  }
+  const view = state.view.length;
+  const total = state.raw.length;
+
+  el('count').textContent = view === total ? `${total} 张图片` : `${view} / ${total} 张`;
+
+  const selectable=state.view.filter(allowed).length;
+  el('selectAll').title='选择当前列表中的 '+selectable+' 张可下载图片';
+  el('copyBtn').disabled=selected===0;
+  const bits = [`已选 ${selected} 张`];
+  if (state.limited) bits.push('部分结果受限');
+  el('summary').textContent = bits.join(' · ');
+
+  const btn = el('downloadBtn');
+  if(!state.submitting)btn.textContent='下载选中';
+  btn.disabled=selected===0 || !!state.submitting;
+}
+
+function paintCards(onlyUrl) {
+  const cards = el('grid').querySelectorAll('.card');
+  cards.forEach((card) => {
+    if (onlyUrl && card.dataset.url !== onlyUrl) return;
+    const on = state.selected.has(card.dataset.url);
+    card.classList.toggle('selected', on);
+    const box = card.querySelector('.pick');
+    if (box) box.checked = on;
+  });
+}
+
+function setSelected(url, on) {
+  if (url.startsWith('data:')) return toast('内联图仅供预览');
+  if (on) state.selected.add(url);
+  else state.selected.delete(url);
+  persistPicks();
+  if (workMode() && state.workMode==='picked' && el('viewer').hidden) {applyFilters();render();return;}
+  paintCards(url);
+  updateCounts();
+  const item = viewerItem();
+  if (item && item.url === url) paintViewerPick();
+}
+
+function syncSelection() {
+  persistPicks();
+  if (workMode() && state.workMode==='picked' && el('viewer').hidden) {applyFilters();render(); return;}
+  paintCards();
+  updateCounts();
+  paintViewerPick();
+}
+
+/* ---------------------------- 大图预览 ---------------------------- */
+
+const viewerState = { index:-1, parts:[], part:0 };
+function movePart(delta) {
+  const target=viewerState.part+delta;
+  if(!viewerItem()?.workId || !viewerState.parts[target])return;
+  viewerState.part=target;
+  paintPart(viewerItem());
+}
+function paintPart(work) {
+  const image=el('viewerImg');
+  const part=viewerState.parts[viewerState.part];
+  image.dataset.request=crypto.randomUUID();
+  image.dataset.item=part.url||'';
+  image.removeAttribute('src');
+  el('aura').hidden=true;
+  image.hidden=true;
+  el('viewerCanvas').classList.remove('actual-size');
+  el('viewerOpen').textContent='实际大小';
+  el('viewerOpen').disabled=true;
+  el('viewerFallback').hidden=true;
+  el('viewerLoading').hidden=true;
+  el('partLabel').textContent=(viewerState.part+1)+' / '+viewerState.parts.length+' 页';
+  el('partPrev').disabled=viewerState.part===0;
+  el('partNext').disabled=viewerState.part>=viewerState.parts.length-1;
+  el('viewerMeta').textContent=part.error || ('P'+part.number+' · '+part.width+'×'+part.height);
+  if(!part.url){el('viewerFallback').hidden=false;return;}
+  pixivLarge(image,part,image.dataset.request,work);
+}
+async function viewWork(work,request) {
+  viewerState.parts=[];
+  viewerState.part=0;
+  el('partPrev').disabled=el('partNext').disabled=true;
+  el('partLabel').textContent='读取页码…';
+  el('viewerMeta').textContent='正在读取作品页数';
+  el('viewerLoading').hidden=false;
+  const current=()=>viewerItem()===work && el('viewerImg').dataset.request===request;
+  try{
+    const res=await chrome.runtime.sendMessage({type:'work-pages',workId:work.workId});
+    if(!current())return;
+    if(!res?.ok || !res.pages?.length)throw new Error(res?.error||'分图清单为空');
+    work.pages=res.pages.length;
+    viewerState.parts=res.pages;
+    const badge=el('grid').querySelector('[data-work="'+work.workId+'"] .work-count');
+    if(badge)badge.textContent=work.pages+' 页';
+    updateCounts();
+    paintPart(work);
+  }catch(e){
+    if(!current())return;
+    el('partLabel').textContent='无法读取';
+    el('viewerLoading').hidden=true;
+    el('viewerFallback').hidden=false;
+    el('viewerMeta').textContent=e.message;
+  }
+}
+
+function viewerItem() {
+  return viewerState.index >= 0 ? state.view[viewerState.index] : null;
+}
+
+function openViewer(url) {
+  const index = state.view.findIndex((item) => item.url === url);
+  if (index < 0) return;
+  viewerState.index = index;
+  returnTo=document.activeElement;
+  document.querySelector('.head').inert=true;
+  document.querySelector('.workspace').inert=true;
+  el('viewer').hidden=false;
+  paintViewer();
+  el('viewerClose').focus({preventScroll:true});
+}
+
+function closeViewer() {
+  viewerState.index = -1;
+  viewerState.parts=[];
+  el('viewer').hidden = true;
+  el('strip').replaceChildren();
+  el('aura').hidden=true;
+  el('aura').width=44;
+  document.querySelector('.head').inert=false;
+  document.querySelector('.workspace').inert=false;
+  if(returnTo?.isConnected)returnTo.focus({preventScroll:true});
+  returnTo=null;
+  const img = el('viewerImg');
+  img.onload = null;
+  img.onerror = null;
+  delete img.dataset.item;
+  delete img.dataset.request;
+  el('viewerLoading').hidden=true;
+  img.removeAttribute('src');
+  img.hidden = false;
+  el('viewerFallback').hidden = true;
+  if(workMode() && state.workMode==='picked' && state.view.some(item=>!state.selected.has(item.url))){
+    applyFilters();render();
+  }
+}
+
+function stepViewer(delta) {
+  if (viewerState.index < 0) return;
+  const total = state.view.length;
+  if (total === 0) {
+    closeViewer();
+    return;
+  }
+  viewerState.index = (viewerState.index + delta + total) % total;
+  paintViewer();
+}
+
+// 大图外侧的环境色仅取自当前画面，原图本身不应用滤镜。
+function drawAura(){
+  const img=el('viewerImg');
+  const canvas=el('aura');
+  if(el('viewer').hidden||!img.naturalWidth||matchMedia('(prefers-reduced-transparency: reduce)').matches)return;
+  try{
+    const ctx=canvas.getContext('2d');
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(img,0,0,canvas.width,canvas.height);
+    canvas.hidden=false;
+  }catch{canvas.hidden=true;}
+}
+
+// 普通图片和单部作品详情使用相邻缩略图，作品集保留独立的作品内翻页键。
+function paintStrip(){
+  const strip=el('strip');
+  strip.hidden=true;
+  strip.replaceChildren();
+  if(!manager||viewerItem()?.workId||state.view.length<2)return;
+  const current=viewerState.index;
+  const start=Math.max(0,Math.min(current-3,state.view.length-7));
+  const cards=el('grid').children;
+  for(let i=start;i<Math.min(state.view.length,start+7);i++){
+    const item=state.view[i];
+    const b=document.createElement('button');
+    b.type='button';
+    b.title=displayName(item);
+    b.setAttribute('aria-label','第 '+(i+1)+' 张 · '+b.title);
+    if(i===current)b.setAttribute('aria-current','true');
+    const img=cards[i]?.querySelector('.thumb img');
+    if(img?.dataset.item===item.url && img.complete && img.naturalWidth && img.naturalHeight){
+      const canvas=document.createElement('canvas');
+      canvas.width=canvas.height=94;
+      const s=Math.min(img.naturalWidth,img.naturalHeight);
+      try{
+        canvas.getContext('2d').drawImage(img,(img.naturalWidth-s)/2,(img.naturalHeight-s)/2,s,s,0,0,94,94);
+        b.appendChild(canvas);
+      }catch{/* 尚未解码的图片使用序号。 */}
+    }
+    if(!b.childNodes.length)b.textContent=String(i+1);
+    b.onclick=()=>{if(i!==current)stepViewer(i-viewerState.index);};
+    strip.appendChild(b);
+  }
+  strip.hidden=false;
+}
+
+function paintViewer() {
+  const item = viewerItem();
+  if (!item) {
+    closeViewer();
+    return;
+  }
+
+  const fromStrip=el('strip').contains(document.activeElement);
+  paintStrip();
+  if(fromStrip)el('strip').querySelector('[aria-current]')?.focus({preventScroll:true});
+  el('aura').hidden=true;
+  const img = el('viewerImg');
+  const fallback = el('viewerFallback');
+  img.onload=img.onerror=null;
+  img.removeAttribute('src');
+  img.dataset.item=item.url;
+  img.alt=displayName(item);
+  img.dataset.request=crypto.randomUUID();
+  el('viewerCanvas').classList.remove('actual-size');
+  el('viewerLoading').hidden=true;
+  el('viewerOpen').textContent=item.original||item.workId?'实际大小':'打开原图';
+  img.hidden=!!(item.original||item.workId);
+  el('parts').hidden=!item.workId;
+  el('viewerDownload').textContent=item.workId?'下载整部':'下载这张';
+  el('viewerPrev').title=item.workId?'上一部作品':'上一张';
+  el('viewerNext').title=item.workId?'下一部作品':'下一张';
+  document.querySelector('.viewer-tip').textContent=item.workId?'← → 切换作品　↑ ↓ 翻页　空格勾选整部':'← → 翻页　空格 选中／取消　Esc 关闭';
+  fallback.hidden=true;
+  if(item.workId){
+    viewWork(item,img.dataset.request);
+  } else if(item.original) {
+    pixivLarge(img,item,img.dataset.request);
+  } else {
+    img.referrerPolicy='no-referrer';
+    img.onload=()=>{
+      if (img.naturalWidth>0 && viewerItem()===item) {
+        item.naturalWidth=img.naturalWidth;
+        item.naturalHeight=img.naturalHeight;
+        paintViewerInfo(item);
+      }
+    };
+    img.onerror=async()=>{
+      img.onerror=null;
+      if (await retryPreview(img,item) || viewerItem()!==item) return;
+      img.hidden=true;
+      fallback.hidden=false;
+    };
+    img.src=item.url;
+  }
+
+  el('viewerName').textContent = displayName(item);
+  el('viewerIdx').textContent = `${viewerState.index + 1} / ${state.view.length}`;
+  el('viewerUrl').textContent = item.url;
+  el('viewerUrl').title = item.url;
+  el('viewerPrev').disabled = state.view.length < 2;
+  el('viewerNext').disabled = state.view.length < 2;
+  paintViewerInfo(item);
+  paintViewerPick();
+}
+
+function paintViewerInfo(item) {
+  const size =
+    item.naturalWidth > 0
+      ? `${item.naturalWidth}×${item.naturalHeight}`
+      : item.width > 0 && item.height > 0
+        ? `${item.width}×${item.height}`
+        : '尺寸未知';
+  const ext = extFromUrl(item.url).toUpperCase() || '未知';
+  const bg = item.from === 'bg' ? ' · CSS 背景图' : '';
+  const isData = String(item.url).startsWith('data:');
+  const inline = isData ? ' · 内联图片' : '';
+  el('viewerMeta').textContent = `${size} · ${ext}${bg}${inline}`;
+
+  const dl = el('viewerDownload');
+  dl.disabled = el('viewerPick').disabled = el('viewerOpen').disabled = isData;
+  el('viewerOpen').dataset.icon=(item.workId||item.original)?'expand':'external';
+  if (item.original || item.workId) el('viewerOpen').disabled=true;
+  if(item.workId){el('viewerMeta').textContent='正在读取作品页数';dl.title='下载此作品的所有静态原图';return;}
+  dl.title = isData ? '内联图仅预览' : '只下载这一张';
+}
+
+function paintViewerPick() {
+  const item = viewerItem();
+  const btn = el('viewerPick');
+  if (!item) {
+    btn.textContent = '选中这张';
+    btn.classList.remove('on');
+    return;
+  }
+  const on = state.selected.has(item.url);
+  btn.setAttribute('aria-pressed',String(on));
+  btn.textContent = on ? '已选中' : item.workId?'选中整部':'选中这张';
+  btn.classList.toggle('on', on);
+}
+
+function onViewerKey(event) {
+  if (el('viewer').hidden) return;
+  const key = event.key;
+  if (viewerItem()?.workId && (key==='ArrowDown'||key==='ArrowUp')) {
+    event.preventDefault();
+    movePart(key==='ArrowDown'?1:-1);
+  } else if (key === 'Escape') {
+    event.preventDefault();
+    closeViewer();
+  } else if (key === 'ArrowLeft') {
+    event.preventDefault();
+    stepViewer(-1);
+  } else if (key === 'ArrowRight') {
+    event.preventDefault();
+    stepViewer(1);
+  } else if (key === ' ' || key === 'Spacebar') {
+    const item = viewerItem();
+    if (!item) return;
+    event.preventDefault();
+    setSelected(item.url, !state.selected.has(item.url));
+  }
+}
+
+/* ---------------------------- 下载 ---------------------------- */
+
+async function downloadSelected() {
+  const chosen = (workMode()?state.raw:state.view).filter((item) => state.selected.has(item.url));
+  if (chosen.length === 0) return;
+  await downloadItems(chosen);
+}
+
+async function downloadItems(chosen) {
+  if (!chosen || chosen.length === 0) return;
+
+  const btn = el('downloadBtn');
+  const label = btn.textContent;
+  if(state.submitting) return;
+  state.submitting=true;
+  btn.disabled = true;
+  btn.textContent = '正在加入队列…';
+
+  try {
+    const items = chosen.map((item) => ({
+      workId:item.workId,owner:item.owner,userName:item.userName,
+      url: item.url,
+      name: item.name || basenameFromUrl(item.url),
+      origin:item.origin, alternatives:item.alternatives,
+      original:!!item.original, width:item.width, height:item.height,
+    }));
+    const pageUrl = (state.page && state.page.url) || (state.tab && state.tab.url) || '';
+    const resp = await chrome.runtime.sendMessage({
+      type: 'enqueue',
+      items,
+      site: siteFromUrl(state.page && state.page.url ? state.page.url : pageUrl),
+      pageUrl,
+    });
+
+    if (!resp || !resp.ok) throw new Error((resp && resp.error) || '后台没有响应');
+
+    if(resp.choosing)return toast('请在新标签页确认本批保存位置');
+    if(resp.works) {
+      toast('已提交 '+resp.queued+' 部，后台将下载所有原图'+(resp.skipped?' · 跳过 '+resp.skipped+' 部已在队列中的作品':''),'ok',4500);
+    } else if (!resp.queued) {
+      toast(
+        resp.skipped
+          ? '内联图仅供预览'
+          : '没有可下载的图片（浏览器拒绝了这些链接）',
+        'error'
+      );
+    } else {
+      const extra = resp.skipped ? `（${resp.skipped} 张内联图片已跳过）` : '';
+      toast(`已加入队列 ${resp.queued} 张 → ${[resp.location,resp.folder].filter(Boolean).join('/')}${extra}`, 'ok', 5000);
+    }
+  } catch (err) {
+    toast('加入队列失败：' + String((err && err.message) || err), 'error', 5000);
+  } finally {
+    state.submitting=false;
+    btn.textContent = label;
+    btn.disabled = state.selected.size === 0;
+    updateCounts();
+    pollStatus();
+  }
+}
+
+
+function taskRow(name,note,id) {
+  const row=document.createElement('div');
+  row.className='task-row';
+  const span=document.createElement('span'),detail=document.createElement('small');
+  span.textContent=name;
+  detail.textContent=note;
+  span.appendChild(detail);
+  row.appendChild(span);
+  if (id) {
+    const btn=document.createElement('button');
+    btn.className='mini';
+    btn.textContent='重试';
+    btn.onclick=()=>taskAction('retry',id);
+    row.appendChild(btn);
+  }
+  return row;
+}
+async function pollStatus() {
+  try {
+    const s=await chrome.runtime.sendMessage({type:'status',details:manager});
+    if (!s?.ok) return;
+    const signature=JSON.stringify(s);
+    if (lastStatus===signature) return;
+    lastStatus=signature;
+    state.artistReading=!!s.artist?.reading;
+    el('artistNotice').hidden=!s.artist?.message;
+    el('artistNotice').textContent=s.artist?.message||'';
+    state.busyAuthors=s.busyAuthors;
+    paintAuthor();
+    el('cancelBtn').hidden=!(s.queued||s.unresolved||state.artistReading);
+    el('cancelBtn').textContent=state.artistReading?'停止读取':s.queued?'取消等待 ('+s.queued+')':'取消清单';
+    el('compact').hidden=manager || (!s.total && !s.warning);
+    el('quickRetry').hidden=!s.failed;
+    const count=s.total-s.pending;
+    paintStatus(s,count);
+    el('quickProgress').textContent=s.warning || ('剩余 '+s.pending+' · 已保存 '+s.done+' · 去重 '+s.duplicate+' · 失败 '+s.failed+(s.fallback?' · 回退 '+s.fallback:''));
+    if(s.unresolved)el('quickProgress').textContent='读取作品清单中 · 还剩 '+s.unresolved+' 部 · 已保存 '+s.done+' 张';
+    if (!manager) return;
+    el('workReport').hidden=!s.workCount;
+    if(s.workCount){
+      el('workReport').querySelector('summary').textContent='作品进度 · '+s.workCount+' 部';
+      el('workProgress').replaceChildren(...s.works.map(work=>{
+        const row=taskRow(work.name,'#'+work.id);
+        const progress=document.createElement('b');
+        progress.textContent=work.total ? work.done+' / '+work.total+' 页' : work.failed?'清单失败':work.cancelled?'已取消':'读取中';
+        if(work.failed){progress.classList.add('bad');if(work.total)progress.textContent+=' · 失败 '+work.failed;}
+        else if(work.cancelled && work.total)progress.textContent+=' · 取消 '+work.cancelled;
+        row.append(progress);
+        return row;
+      }));
+    }
+    el('progressText').textContent=s.total?count+' / '+s.total:'暂无任务';
+    el('percent').textContent=s.total?Math.floor(100*count/s.total)+'%':'';
+    if(state.artistReading&&!s.total)el('progressText').textContent='准备下载…';
+    if(s.unresolved) {
+      el('progressText').textContent='已保存 '+s.done+' 张';
+      el('percent').textContent='待展开 '+s.unresolved+' 部';
+    }
+    el('progress').max=s.total||1;
+    el('progress').value=count;
+    for (const name of ['queued','done','duplicate','failed','cancelled']) el(name).textContent=s[name];
+    el('running').textContent=s.fetching+s.saving;
+    el('clearJobs').disabled=!!s.pending || state.artistReading || !(s.total||s.artist);
+    el('statusNote').textContent=s.warning || (s.artist?.reading?s.artist.message:s.pending?'剩余 '+s.pending+' 项，关闭图库后会继续下载。':
+      s.failed?'有 '+s.failed+' 项未完成，可在下方查看原因并重试。':
+      s.total?'已保存 '+s.done+' 张图片。'+(s.fallback?'有 '+s.fallback+' 张使用了备用地址。':''):'勾选后，点底部按钮下载。');
+    if(s.unresolved||s.artist?.reading)el('progress').removeAttribute('value');
+    el('liveList').replaceChildren(...s.running.map(t=>taskRow(t.name,t.state==='saving'?'正在保存':'正在获取 · 第 '+(t.attempt||1)+' 次')));
+    el('failureHeading').hidden=!s.failed;
+    el('failures').replaceChildren(...s.errors.map(t=>taskRow(t.name,t.error,t.id)));
+  } catch { /* 后台唤醒后下次轮询 */ }
+}
+function openOriginal(url) {
+  if (url.startsWith('data:')) {
+    toast('这是页面内联的 data: 图片，不能在新标签页里打开', 'error');
+    return;
+  }
+  chrome.tabs.create({ url }).catch(() => {
+    toast('无法打开该图片', 'error');
+  });
+}
+
+/* ---------------------------- 小工具 ---------------------------- */
+
+function parseNum(value) {
+  const n = parseInt(String(value == null ? '' : value).replace(/[^\d]/g, ''), 10);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function hostLabel(url) {
+  try {
+    return new URL(String(url)).hostname.replace(/^www\./i, '');
+  } catch (err) {
+    return '';
+  }
+}
+
+function setSiteLabel(text) {
+  el('siteLabel').textContent = text;
+  el('siteLabel').title=text;
+}
+
+function setBusy(busy) {
+  el('grid').classList.toggle('is-busy', !!busy);
+  el('grid').setAttribute('aria-busy',String(busy));
+  el('rescanBtn').disabled = !!busy;
+  el('scrollBtn').disabled = !!busy;
+  el('quality').disabled=!!busy;
+  el('managerBtn').disabled=!!busy;
+}
+
+function showEmpty(title, detail) {
+  const box = el('empty');
+  box.textContent = '';
+  const heading = document.createElement('strong');
+  heading.textContent = title;
+  box.appendChild(heading);
+  if (detail) {
+    const text = document.createElement('span');
+    text.textContent = detail;
+    box.appendChild(text);
+  }
+  box.hidden = false;
+  el('grid').hidden = true;
+}
+
+function explain(message) {
+  const m = String(message || '');
+  if (/cannot be scripted|extensions gallery|chrome:\/\/|edge:\/\//i.test(m)) {
+    return '该页面受浏览器保护，扩展无法注入脚本。请打开普通网页（http/https）后再试。';
+  }
+  if (/file:\/\//i.test(m) || /Cannot access contents of url "file/i.test(m)) {
+    return '要处理本地文件，请在 edge://extensions 里为本扩展打开「允许访问文件网址」。';
+  }
+  if (/No tab with id/i.test(m)) return '标签页已关闭或跳转，请重新打开扩展。';
+  if (/Missing host permission|Cannot access contents/i.test(m)) {
+    return '没有当前页面的访问权限：请刷新页面后再打开本扩展。';
+  }
+  return m || '未知错误';
+}
+
+function toast(message, kind, ms) {
+  const box = el('toast');
+  box.textContent = message;
+  box.dataset.kind = kind || '';
+  box.hidden = false;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => {
+    box.hidden = true;
+  }, ms || 3200);
+}
+
+function rememberFilters() {
+  clearTimeout(state.uiTimer);
+  state.uiTimer = setTimeout(() => {
+    saveUi({
+      minWidth: el('minW').value,
+      minHeight: el('minH').value,
+      type: el('typeSel').value,
+      sort: el('sortSel').value,
+      search: el('search').value,
+    });
+  }, 400);
+}

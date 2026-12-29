@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>偏好设置 · 批量图片下载器</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="ui.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="shell">
+    <aside>
+      <div class="brand">
+        <img src="icons/icon128.png" alt="">
+        <div><strong>批量图片下载器</strong><span>v<span id="appVersion">1.5.0</span></span></div>
+      </div>
+      <nav aria-label="设置分区">
+        <a href="#appearance" aria-current="location"><i aria-hidden="true" data-icon="sun"></i>外观</a>
+        <a href="#location"><i aria-hidden="true" data-icon="folder"></i>保存位置</a>
+        <a href="#download"><i aria-hidden="true" data-icon="download"></i>下载与保存</a>
+        <a href="#scan"><i aria-hidden="true" data-icon="scanImage"></i>图片扫描</a>
+        <a href="#help"><i aria-hidden="true" data-icon="info"></i>帮助与权限</a>
+      </nav>
+      <p class="privacy" data-icon="shield">图片与任务记录在本机处理</p>
+    </aside>
+    <main>
+      <header>
+        <h1>偏好设置</h1>
+        <div class="actions">
+          <span id="status" role="status"></span>
+          <button id="reset" data-icon="reset" type="button">恢复默认</button>
+          <button id="save" data-icon="check" class="primary" type="submit" form="form">保存设置</button>
+        </div>
+      </header>
+      <section id="appearance">
+        <h2 data-icon="sun">外观</h2>
+        <div class="themes" role="group" aria-label="扩展主题">
+          <button data-theme="auto" aria-pressed="true" type="button">
+          <span class="swatch" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="choice" data-icon="screen">跟随系统</span>
+        </button>
+          <button data-theme="light" aria-pressed="false" type="button">
+          <span class="swatch" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="choice" data-icon="sun">浅色</span>
+        </button>
+          <button data-theme="dark" aria-pressed="false" type="button">
+          <span class="swatch" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="choice" data-icon="moon">深色</span>
+        </button>
+        </div>
+        <p class="theme-note">切换后立即生效，弹窗和图库会一起更新。</p>
+      </section>
+      <form id="form" novalidate>
+        <section id="location">
+          <h2 data-icon="folder">保存位置</h2>
+          <div class="places" role="group" aria-label="保存位置">
+            <button data-mode="browser" type="button" data-icon="download" aria-pressed="true">Edge 默认</button>
+            <button data-mode="fixed" type="button" data-icon="folder" aria-pressed="false">固定文件夹</button>
+            <button data-mode="ask" type="button" data-icon="link" aria-pressed="false">每批选择</button>
+          </div>
+          <p id="modeNote" class="theme-note"></p>
+          <div id="directoryBox" hidden>
+            <div class="folder-card">
+              <i data-icon="folder" aria-hidden="true"></i>
+              <div><strong id="folderName">未选择文件夹</strong><p id="folderPermission"></p></div>
+              <button type="button" class="line" id="authorize" hidden>重新授权</button>
+              <button type="button" class="primary" id="browse" data-icon="folder">浏览</button>
+            </div>
+            <div class="dir-extra">
+              <p>Edge 仅显示文件夹名称。建议选择普通子文件夹。</p>
+              <button type="button" id="forget">清除记忆</button>
+            </div>
+          </div>
+          <p id="locationError" role="alert" hidden></p>
+          <div class="row" id="useTemplateRow" hidden>
+            <div class="caption"><label for="useTemplate">在所选位置内套用子目录模板</label><p>关闭后直接写入所选位置，Pixiv 仍按下方规则归档。</p></div>
+            <input id="useTemplate" type="checkbox" role="switch">
+          </div>
+          <div class="row">
+            <div class="caption"><label for="namedPixiv">Pixiv 按画师和作品名称归档</label><p>按画师名、作品名分两层，附加编号区分同名作品。关闭后沿用旧版目录规则。</p></div>
+            <input id="namedPixiv" type="checkbox" role="switch" checked>
+          </div>
+          <div class="route-sample">
+            <p><span>网页图片</span><b id="exampleFile"></b></p>
+            <p><span>Pixiv 原图</span><b id="examplePixiv"></b></p>
+          </div>
+        </section>
+        <section id="download">
+          <h2 data-icon="download">下载与保存</h2>
+          <div class="row">
+            <div class="caption"><label for="concurrency">同时下载数量</label><p>可选 1–8 个，默认 4 个。遇到网站限流时可以调低。</p></div>
+            <div class="stepper">
+            <button type="button" data-step="-1" data-icon="minus" aria-label="减少同时下载数量"></button>
+            <input id="concurrency" inputmode="numeric" type="number" min="1" max="8" step="1">
+            <button type="button" data-step="1" data-icon="plus" aria-label="增加同时下载数量"></button>
+          </div>
+          </div>
+          <div class="row">
+            <div class="caption"><label for="retries">网络失败自动重试</label><p>超时、网络错误或临时服务故障时重试 0–3 次。</p></div>
+            <div class="stepper">
+            <button type="button" data-step="-1" data-icon="minus" aria-label="减少自动重试次数"></button>
+            <input id="retries" inputmode="numeric" type="number" min="0" max="3" step="1">
+            <button type="button" data-step="1" data-icon="plus" aria-label="增加自动重试次数"></button>
+          </div>
+          </div>
+          <div class="row"><div class="caption"><label for="dedupe">同一批图片按内容去重</label><p>相同的文件只保存一份。Pixiv 原图始终逐页保留。</p></div><input id="dedupe" type="checkbox" role="switch"></div>
+          <div class="row"><div class="caption"><label for="indexPrefix">文件名前加序号</label><p>用 001、002 等序号保留网页中的排列顺序。</p></div><input id="indexPrefix" type="checkbox" role="switch"></div>
+          <div class="row paths">
+            <div class="caption">
+              <label for="folderTemplate">保存子目录</label>
+              <p>相对于保存位置，用 / 分隔，最多 4 层。自选文件夹可在上方决定是否使用该模板。</p>
+            </div>
+            <label class="path-box" data-icon="folder"><input id="folderTemplate" type="text" maxlength="120" spellcheck="false" placeholder="批量图片/{site}/{date}"></label>
+            <div class="tokens">
+              <button type="button" data-token="{site}">站点 <code>{site}</code></button>
+              <button type="button" data-token="{date}">日期 <code>{date}</code></button>
+              <button type="button" data-token="{time}">时间 <code>{time}</code></button>
+            </div>
+            <p class="preview">保存示例 <span id="preview">—</span></p>
+          </div>
+        </section>
+        <section id="scan">
+          <h2 data-icon="scanImage">图片扫描</h2>
+          <div class="row">
+            <div class="caption"><label for="quality">图片来源</label><p>在 Pixiv 搜索或画师页选择「优先高清」，即可跨页勾选并下载整部原图。</p></div>
+            <label class="select-field"><select id="quality" aria-label="图片来源">
+              <option value="hd">优先高清</option><option value="current">当前显示图优先</option><option value="all">列出各分辨率</option>
+            </select></label>
+          </div>
+          <div class="row">
+            <div class="caption"><strong>默认最小尺寸</strong><p>宽度和高度以像素为单位，填 0 表示不限。</p></div>
+            <div class="inline">
+              <label>宽 <input id="minWidth" type="number" min="0" max="10000" step="50"></label>
+              <span>×</span><label>高 <input id="minHeight" type="number" min="0" max="10000" step="50"></label>
+            </div>
+          </div>
+          <div class="row"><div class="caption"><label for="includeBackgrounds">扫描网页背景图</label><p>识别使用 CSS 背景显示的图片，扫描时间可能稍长。</p></div><input id="includeBackgrounds" type="checkbox" role="switch"></div>
+          <div class="row"><div class="caption"><label for="includeDataUrls">包含内联图片</label><p>小于 256 KiB 的 data 地址仅用于预览，全选和批量下载时会跳过。</p></div><input id="includeDataUrls" type="checkbox" role="switch"></div>
+          <div class="row"><div class="caption"><label for="autoScroll">打开弹窗时自动滚动</label><p>从页首滚动到页尾，加载滚动后才会显示的图片。</p></div><input id="autoScroll" type="checkbox" role="switch"></div>
+          <div class="row">
+            <div class="caption"><label for="autoScrollDelay">滚动停留时间</label><p>每次滚动后停留 60–2000 毫秒，网速慢时可适当调高。</p></div>
+            <div class="stepper">
+            <button type="button" data-step="-1" data-icon="minus" aria-label="减少滚动停留时间"></button>
+            <input id="autoScrollDelay" inputmode="numeric" type="number" min="60" max="2000" step="20">
+            <button type="button" data-step="1" data-icon="plus" aria-label="增加滚动停留时间"></button>
+          </div>
+          </div>
+          <div class="row">
+            <div class="caption"><label for="maxItems">单次扫描上限</label><p>可选 50–3000 项。Pixiv 自动翻页读完当页后暂停，可继续加载。画师全量下载不受此显示上限限制。</p></div>
+            <div class="stepper">
+            <button type="button" data-step="-1" data-icon="minus" aria-label="减少单次扫描上限"></button>
+            <input id="maxItems" inputmode="numeric" type="number" min="50" max="3000" step="50">
+            <button type="button" data-step="1" data-icon="plus" aria-label="增加单次扫描上限"></button>
+          </div>
+          </div>
+        </section>
+      </form>
+      <section id="help">
+        <h2 data-icon="info">帮助与权限</h2>
+        <details><summary>如何把图片保存到其他磁盘？</summary>
+          <p>在「保存位置」选择「固定文件夹」，点「浏览」选择文件夹，允许写入后点「保存设置」。需要经常换位置时可选「每批选择」，发起下载后会打开本批的确认页。选择和目录授权只保存在当前浏览器配置中。</p>
+          <p>选择独立位置后，请在图库的任务栏查看完成数和失败原因。直接写入的文件不会出现在 Edge 下载历史里。浏览器可能要求再次授权，点「重试」按提示操作。取消不会改存到其他目录。清除记忆并保存不会删除任何图片。</p>
+        </details>
+        <details><summary>怎样选择和下载图片？</summary>
+          <p>打开普通网页，从浏览器工具栏点击本扩展。按名称搜索，或打开「筛选」设置尺寸、格式和排序。点缩略图预览，点左上角圆圈或图片名称勾选，按住 Shift 可连续选择。点击 ⓘ 可常显名称和尺寸。选好后，点底部悬浮栏里的下载按钮。</p>
+          <p>在「图库」中可调整缩略图大小、查看下载任务和重试失败项。在宽窗口中预览普通图片时，可以点底部相邻的缩略图切换。关闭图库后，已提交的下载仍会在后台继续。下载期间请保持浏览器运行。</p>
+        </details>
+        <details><summary>如何在 Pixiv 上跨页选择作品？</summary>
+          <p>在搜索或画师主页选择「优先高清」。点击「自动翻页」载入后续页面，或选择「网页勾选」直接点封面。跨页选择会在同一来源标签页的相同搜索条件或同一画师范围内保留。</p>
+          <p>「下载全部原图」保存已选作品的全部静态原图。「下载画师全部」直接提交该画师全部可访问静态作品，包含未勾选的作品。请在下载前确认可用空间。</p>
+        </details>
+        <details><summary>为什么有些图片无法下载？</summary>
+          <p>先试试弹窗右上角的「滚动扫描」。浏览器内部页、扩展商店、PDF 阅读器等受限页面不允许扩展运行脚本。单张图片上限 64 MiB。插件无法获取需要额外权限的图片，Pixiv 原图尺寸不符时会报告失败。</p>
+        </details>
+        <details><summary>扩展如何使用权限和存储？</summary>
+          <p>当前标签页和脚本权限用于读取指定页面及其框架的图片。在 Pixiv 开启网页勾选后，插件可在同一标签页的相同列表中恢复勾选按钮。</p>
+          <p>预览和下载会请求图片服务器。只对扩展自身读取具体地址的请求临时设置来源。后台文档检查文件并暂存数据，下载权限用于将文件写入下载目录。</p>
+          <p>下载和扫描偏好使用浏览器同步存储。主题和界面偏好保存在本机，队列和跨页选择使用会话存储。</p>
+        </details>
+      </section>
+      <footer>请只下载有权保存的内容，并遵守目标网站的使用规则。</footer>
+    </main>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="ui.js"></script>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
