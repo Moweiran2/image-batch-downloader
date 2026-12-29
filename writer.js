@@ -3,7 +3,7 @@ import {readEntry,permission,putEntry,locationError} from './directory.js';
 // 只接受后台给已验证 Blob 指定的相对路径。浏览器系统下载仍由 downloads API 另存。
 const inFlight=new Map();
 let naming=Promise.resolve();
-const allowed=/\.(?:png|jpg|webp|avif|gif|bmp|ico|svg|tiff)$/i;
+const allowed=/\.(?:png|jpg|webp|avif|gif|bmp|ico|svg|tiff|mp4|mov|webm)$/i;
 
 function partsOf(path){
   const parts=path.split('/');

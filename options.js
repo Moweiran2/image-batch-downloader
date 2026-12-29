@@ -109,6 +109,7 @@ async function onSave(event) {
 
 async function onReset() {
   document.querySelector('[data-theme="auto"]').click();
+  document.querySelector('[data-color="jade"]').click();
   const patch = { ...DEFAULTS };
   try {
     await saveSettings(patch);
@@ -323,9 +324,9 @@ async function renderGrants(){
       });
       else if(!place.privateMode)add('临时使用登录状态',async()=>{
         if((await loadLocation()).privateMode)throw Error('请先关闭无痕下载并保存');
-        if(!confirm('本次浏览器会话中，来自 '+origin+' 的网页加载同源图片时将使用该站登录状态。该设置会替换上一站的临时授权。是否允许？'))return;
+        if(!confirm('本次浏览器会话中，来自 '+origin+' 的网页加载同源媒体时将使用该站登录状态。该设置会替换上一站的临时授权。是否允许？'))return;
         await chrome.storage.session.set({signedOrigin:origin});
-        accessMessage('仅本次会话有效，允许同源图片使用登录状态 · '+origin);
+        accessMessage('仅本次会话有效，允许同源媒体使用登录状态 · '+origin);
       });
     }
     add('撤销',async()=>{
@@ -353,7 +354,7 @@ function privacyControls(){
       const granted=await chrome.permissions.request({origins:[pattern(origin)]});
       if(!granted)throw Error('未获得该站的访问权限');
       el('siteInput').value='';
-      accessMessage('已授权 '+origin+'，图片仍默认不发送 Cookie');
+      accessMessage('已授权 '+origin+'，媒体仍默认不发送 Cookie');
       await renderGrants();
     }catch(e){accessMessage(e.message,true);}
   };

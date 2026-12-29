@@ -1,20 +1,26 @@
 # 批量图片下载器
 
-适用于 Microsoft Edge 和 Chrome 的图片下载扩展。可以先在图库中预览、筛选，再把选中的图片保存到指定文件夹。支持在 Pixiv 搜索结果和画师主页跨页挑选作品，下载每一页可访问的高清静态原图。
+适用于 Microsoft Edge 和 Chrome 的批量媒体下载扩展。预览和筛选图片、视频与动图，按类别选取或混合保存。支持在 Pixiv 搜索结果和画师主页跨页挑选作品，下载每一页可访问的高清静态原图。
 
-**[下载 v1.5.2 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.5.2/image-batch-downloader-1.5.2.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.5.2) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.2/README.md)
+**[下载 v1.6.1 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.6.1/image-batch-downloader-1.6.1.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.6.1) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.1/README.md)
 
-## v1.5.2 图库与界面更新
+## v1.6.1 分类下载与外观更新
 
-- **网格与瀑布流**　点击图片数量栏右侧的布局按钮，即可在等高网格与按缩略图比例排列的瀑布流之间切换。切换布局会保留勾选和下载顺序。
-- **专注浏览**　在独立图库按 `F` 收起筛选区和任务栏，按 `Esc` 返回，按 `/` 搜索。
-- **已选预览**　任务栏最多显示 5 张已载入的已选图片，点击缩略图可查看大图。底部下载栏独立占位，方便核对最后一行图片。
+- **分类挑选**　打开扩展，点「图片」「视频」或「动图」即可筛选。依次点「视频」「动图」再点「全选」，可只下载这两类。底栏按类型汇总已选数量。
+- **预览与保存**　支持图片原图预览、视频播放、动图识别与批量保存。实际写入前会复核媒体种类。支持 GIF、APNG、动态 WebP、动态 AVIF、MP4 及 WebM 等格式，播放能力取决于浏览器。
+- **图库与外观**　在网格与瀑布流之间切换，按 `F` 进入专注浏览，按 `/` 搜索。设置里有松石、靛蓝、紫罗兰和朱橙四种强调色，支持浅色、深色或跟随系统。
+
+## 在 X 网页挑选媒体
+
+打开含公开媒体的帖子或 X 官方嵌入页，等待播放器或图片出现后点击扩展。按需点击「启用 X 媒体」，授权对应的媒体域名。选择「优先高清」时，扩展会优先尝试原图和播放器提供的高码率完整 MP4。X 的循环动图常用 MP4，按动图归类，保留 MP4 文件。
+
+如果页面只提供分片、直播、受保护内容或无法读取的直链，扩展无法保存。官方公开嵌入页已验证。测试网络访问 x.com 主站返回 HTTP 403，尚未验证登录时间线。
 
 ## 隐私与安全
 
-扩展内的图片预览和下载默认不带 Cookie。Pixiv 官方作品和列表接口按需使用本站登录状态。普通图站按需授权，不需要提供账号密码或复制 Cookie。
+图片、视频与动图的扩展预览和下载请求默认不带 Cookie。Pixiv 官方作品和列表接口按需使用本站登录状态。普通图站按需授权，不需要提供账号密码或复制 Cookie。
 
-点击顶栏盾牌可打开隐私设置。开启无痕下载并保存后，盾牌会变成绿色。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.2/PRIVACY.md)
+点击顶栏盾牌可打开隐私设置。开启无痕下载并保存后，盾牌会变成绿色。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.1/PRIVACY.md)
 
 ## 安装
 
@@ -42,10 +48,10 @@
 - 在画师主页点击「下载画师全部」，可提交该画师所有可访问的静态插画和漫画。多页作品会逐页保存。
 - 默认按 `画师名 [画师编号]/作品名 [作品编号]/001-作品编号_p0.png` 归档。可在设置中关闭按名称归档。
 
-插件只下载当前账号有权访问的内容。请遵守网站的使用规则和作者的授权范围。暂不支持动图打包和小说。单张文件上限为 64 MiB。
+插件只下载当前账号有权访问的内容。请遵守网站的使用规则和作者的授权范围。暂不支持 Pixiv Ugoira 帧序列打包和小说。单张文件上限为 64 MiB。
 
 ## 隐私与许可
 
-扫描和队列管理在本地完成，预览和下载会请求相应的网站与图片服务器。扩展不提供外部上传或统计服务。
+扫描和队列管理在本地完成，预览和下载会请求相应的网站与相应媒体服务器。扩展不提供外部上传或统计服务。
 
-本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.2/LICENSE)。
+本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.1/LICENSE)。

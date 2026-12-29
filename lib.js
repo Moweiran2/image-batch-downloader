@@ -1,5 +1,5 @@
 /**
- * 公共工具：默认设置读写、图片扩展名推断、下载目录 / 文件名生成。
+ * 公共工具：默认设置读写、媒体扩展名推断、下载目录 / 文件名生成。
  * 被 popup、options 以及 background(service worker, type=module) 共同引用。
  */
 
@@ -22,18 +22,18 @@ export const DEFAULTS = {
   maxItems: 800,
 };
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'jfif', 'apng']);
+const MEDIA_EXTS = new Set(['mp4', 'webm', 'mov', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'jfif', 'apng']);
 
-const EXT_ALIAS = { jpeg: 'jpg', jfif: 'jpg', tif: 'tiff', apng: 'png' };
+const EXT_ALIAS = { jpeg: 'jpg', jfif: 'jpg', tif: 'tiff', apng: 'png', m4v: 'mp4' };
 
 export function normalizeExt(ext) {
   const e = String(ext == null ? '' : ext).toLowerCase().replace(/^\./, '').trim();
   if (!e) return '';
   if (Object.hasOwn(EXT_ALIAS, e)) return EXT_ALIAS[e];
-  return IMAGE_EXTS.has(e) ? e : '';
+  return MEDIA_EXTS.has(e) ? e : '';
 }
 
-/** 从 URL / data URI 推断图片扩展名，推断不出时返回空字符串 */
+/** 从 URL / data URI 推断媒体扩展名，推断不出时返回空字符串 */
 export function extFromUrl(url) {
   const s = String(url == null ? '' : url);
   try {
@@ -50,6 +50,7 @@ export function extFromUrl(url) {
     }
     const hay = (u.pathname + ' ' + u.search).toLowerCase();
     const hints = [
+      ['format=mp4','mp4'], ['format=webm','webm'], ['format=mov','mov'], ['format=apng','png'],
       ['format=webp', 'webp'], ['fm=webp', 'webp'], ['type=webp', 'webp'], ['.webp', 'webp'],
       ['format=jpg', 'jpg'], ['format=jpeg', 'jpg'], ['fm=jpg', 'jpg'],
       ['format=png', 'png'], ['fm=png', 'png'], ['format=gif', 'gif'], ['fm=gif', 'gif'],
@@ -66,7 +67,7 @@ export function extFromUrl(url) {
 /** 清洗文件 / 目录名中不允许或容易出问题的字符 */
 export function sanitizePart(value, fallback = 'image', max = 80) {
   let s = String(value == null ? '' : value)
-    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/[<>:"/\\|?*]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()

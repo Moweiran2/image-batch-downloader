@@ -21,8 +21,35 @@ function setTheme(value){
 }
 renderTheme(mode);
 media.addEventListener('change',()=>renderTheme(mode));
-chrome.storage.local.get('theme').then(data=>renderTheme(data.theme)).catch(()=>{});
+// 固定调色板，拒绝把存储中的任意字符串用于样式。
+const palette=['jade','blue','iris','clay'];
+function renderAccent(value){
+  const color=palette.includes(value)?value:'jade';
+  document.documentElement.dataset.accent=color;
+  for(const button of document.querySelectorAll('[data-color]')){
+    button.setAttribute('aria-pressed',String(button.dataset.color===color));
+  }
+}
+for(const button of document.querySelectorAll('[data-color]')){
+  button.addEventListener('click',async()=>{
+    const accent=button.dataset.color;
+    renderAccent(accent);
+    try{await chrome.storage.local.set({accent});}
+    catch{
+      const saved=await chrome.storage.local.get('accent').catch(()=>({}));
+      renderAccent(saved.accent);
+      const note=document.getElementById('colorNote');
+      if(note)note.textContent='未能记住强调色，请重试。';
+    }
+  });
+}
+renderAccent();
+chrome.storage.local.get(['theme','accent']).then(data=>{
+  renderTheme(data.theme);
+  renderAccent(data.accent);
+}).catch(()=>{});
 chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area==='local' && changes.accent)renderAccent(changes.accent.newValue);
   if(area==='local' && changes.theme)renderTheme(changes.theme.newValue);
 });
 for(const button of document.querySelectorAll('[data-theme]')){

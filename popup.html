@@ -13,7 +13,7 @@
   <header class="head">
     <img class="logo" src="icons/icon128.png" alt="" width="48" height="48">
     <div class="titles">
-      <h1 title="批量图片下载器">图片下载</h1>
+      <h1 title="批量图片下载器">媒体下载</h1>
       <p id="siteLabel" class="sub">正在读取当前页面…</p>
     </div>
     <div class="head-actions">
@@ -45,11 +45,11 @@
         <div class="search-row">
           <div class="query">
             <label class="search-box" data-icon="search">
-              <input id="search" class="search" type="search" aria-label="搜索当前列表" autocomplete="off" placeholder="搜索文件名、域名或网址" aria-keyshortcuts="/">
+              <input id="search" class="search" type="search" aria-label="搜索当前列表" autocomplete="off" placeholder="搜索名称或网址" aria-keyshortcuts="/">
               <kbd aria-hidden="true">/</kbd>
             </label>
-            <label class="select-field source-field" data-icon="layers"><select id="quality" title="切换后重新扫描" aria-label="图片来源">
-        <option value="hd">优先高清</option><option value="current">当前显示图</option><option value="all">各分辨率</option>
+            <label class="select-field source-field" data-icon="layers"><select id="quality" title="切换后重新扫描" aria-label="媒体来源">
+        <option value="hd">优先高清</option><option value="current">当前显示</option><option value="all">各分辨率</option>
       </select></label>
             <button id="filterBtn" class="line" data-icon="filter" aria-label="筛选和排序" aria-controls="imageFilters" aria-expanded="false">筛选</button>
           </div>
@@ -60,7 +60,8 @@
               <label title="最小高度，单位为像素">高 <input id="minH" aria-label="最小高度" type="number" min="0" step="50" inputmode="numeric" placeholder="不限"></label>
             </div>
             <label class="select-field"><select id="typeSel" title="按格式筛选">
-        <option value="">全部类型</option>
+        <option value="">全部格式</option>
+        <option value="mp4">MP4</option><option value="webm">WebM</option><option value="mov">MOV</option>
         <option value="jpg">JPEG</option>
         <option value="png">PNG</option>
         <option value="gif">GIF</option>
@@ -77,6 +78,19 @@
             <button id="resetFilters" class="icon-btn" data-icon="reset" title="重置尺寸、格式和排序" aria-label="重置筛选"></button>
           </section>
         </div>
+        <div class="media-row" id="mediaRow" hidden>
+          <div id="mediaKinds" role="group" aria-label="选择下载类型，可组合">
+            <button type="button" data-kind="all" data-icon="allMedia" aria-pressed="true">全部<b>0</b></button>
+            <button type="button" data-kind="image" data-icon="gallery" aria-pressed="false">图片<b>0</b></button>
+            <button type="button" data-kind="video" data-icon="film" aria-pressed="false">视频<b>0</b></button>
+            <button type="button" data-kind="animation" data-icon="motion" aria-pressed="false">动图<b>0</b></button>
+          </div>
+          <span class="kind-hint">可组合筛选</span>
+        </div>
+        <div id="mediaNotice" role="status" hidden>
+          <span id="mediaMessage"></span>
+          <button type="button" class="mini" id="mediaAction" hidden>启用 X 媒体</button>
+        </div>
         <section id="workPager" hidden aria-label="Pixiv 翻页">
           <div class="pager-actions">
             <button type="button" data-icon="plus" id="pageMore" title="补齐当前列表并追加下一页，保留选择">追加下一页</button>
@@ -86,8 +100,8 @@
           <span id="pagerText" role="status"></span>
         </section>
         <div id="siteGrant" hidden>
-          <label for="siteOptions">图源未加载</label>
-          <select id="siteOptions" aria-label="选择需要授权的图源"></select>
+          <label for="siteOptions">媒体来源</label>
+          <select id="siteOptions" aria-label="选择需要授权的媒体来源"></select>
           <button type="button" class="mini" id="grantSource" title="仅请求所选网站的访问权限，默认不发送 Cookie">授权此站</button>
         </div>
         <div id="artistNotice" role="status" hidden></div>
@@ -97,12 +111,12 @@
         <div class="bar-left">
           <button id="selectAll" data-icon="all">全选</button>
           <button id="invert" data-icon="invert">反选</button>
-          <button id="clearSel">清空</button>
+          <button id="clearSel" title="清空勾选">清空</button>
           <i class="divider"></i>
           <button id="copyBtn" data-icon="copy" title="复制所选链接" aria-label="复制所选链接"><span>复制链接</span></button>
         </div>
         <div class="display-tools">
-          <button id="infoBtn" class="icon-btn" data-icon="info" aria-label="常显名称与尺寸" aria-pressed="false" title="显示图片信息"></button>
+          <button id="infoBtn" class="icon-btn" data-icon="info" aria-label="常显名称与尺寸" aria-pressed="false" title="显示媒体信息"></button>
         <div class="size-tools">
           <i class="divider"></i>
           <label class="grid-size" title="调节缩略图大小">
@@ -116,7 +130,7 @@
           </div>
         </div>
       </section>
-      <main id="grid" aria-label="图片列表" class="grid"></main>
+      <main id="grid" aria-label="媒体列表" class="grid"></main>
       <div id="empty" class="empty" hidden></div>
       <div class="dock">
       <div id="compact" class="compact" hidden>
@@ -127,7 +141,7 @@
       <footer class="foot">
         <div class="selection">
           <div id="stack" data-icon="layers" aria-hidden="true"></div>
-          <div><span id="summary" class="summary" aria-live="polite">已选 0 张</span>
+          <div><span id="summary" class="summary" aria-live="polite">已选 0 项</span>
           <button id="savePath" data-icon="folder" type="button" aria-label="更改保存位置" hidden></button></div>
         </div>
         <div class="foot-actions">
@@ -142,10 +156,11 @@
     <aside class="tasks" id="tasks" aria-label="下载任务" hidden>
       <div class="task-heading">
         <h2 data-icon="tasks">下载任务</h2>
-        <button id="clearJobs">清除记录</button>
+        <button id="clearJobs" title="清除已结束的任务记录">清除记录</button>
         <button id="closeTasks" class="icon-btn" data-icon="close" aria-label="收起任务栏"></button>
       </div>
       <div class="progress-panel">
+        <div class="flow" aria-hidden="true"></div>
         <div class="ring" aria-hidden="true">
           <svg viewBox="0 0 88 88" fill="none"><circle cx="44" cy="44" r="39"/><circle id="arc" cx="44" cy="44" r="39" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
           <span id="ringIcon" data-icon="download"></span>
@@ -172,12 +187,12 @@
       <details id="workReport" hidden open><summary>按作品查看</summary><div id="workProgress"></div></details>
       <div id="liveList"></div>
       <section id="contact" aria-label="已选预览" hidden>
-        <div class="task-heading"><h3>已选预览</h3><span id="contactSize"></span></div>
+        <div class="task-heading"><h3 data-icon="layers">已选预览</h3><span id="contactSize"></span></div>
         <div id="contactStrip"></div>
       </section>
       <section class="shortcuts">
         <h3 data-icon="key">快捷操作</h3>
-        <div>搜索图片<kbd>/</kbd></div>
+        <div>搜索媒体<kbd>/</kbd></div>
         <div>专注浏览<kbd>F</kbd></div>
         <div>连续选择<span><kbd>Shift</kbd> + 点击</span></div>
         <div>预览时勾选<kbd>空格</kbd></div>
@@ -188,10 +203,10 @@
       <p class="help-note" data-icon="info">关闭图库后，已提交的下载会在后台继续。</p>
     </aside>
   </div>
-  <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="图片预览" hidden>
+  <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="媒体预览" hidden>
     <canvas id="aura" width="44" height="32" aria-hidden="true"></canvas>
     <div id="viewerStage" class="viewer-stage">
-      <div id="viewerCanvas"><img id="viewerImg" alt=""></div>
+      <div id="viewerCanvas"><img id="viewerImg" alt=""><video id="viewerVideo" controls playsinline preload="metadata" hidden aria-label="视频预览"></video></div>
       <span id="viewerLoading" hidden>正在加载原图…</span>
       <div id="viewerFallback" class="viewer-fallback" hidden>
         <strong>暂时无法预览</strong><span>请检查网络和作品访问权限。</span>
@@ -207,7 +222,7 @@
         <div id="viewerMeta"></div>
         <div id="viewerUrl" class="viewer-url"></div>
       </div>
-      <div id="strip" role="group" aria-label="相邻图片" hidden></div>
+      <div id="strip" role="group" aria-label="相邻媒体" hidden></div>
       <div id="parts" hidden>
         <button id="partPrev" class="mini" data-icon="left">上一页</button><strong id="partLabel"></strong>
         <button id="partNext" class="mini" data-icon="right">下一页</button>

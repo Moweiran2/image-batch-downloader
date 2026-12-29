@@ -1,77 +1,81 @@
 import {imagePolicy} from './network.js';
 import {writeImage} from './writer.js';
-// 全部网络内容先检查，再创建短期下载地址。抓取阶段用流量上限和超时保护。
-const LIMIT = 64 * 1024 * 1024;
+import {describeMedia,videoHeader,invalid,probeImageKind} from './media-format.js';
+
+// 文件先检查，再建立仅限扩展使用的 Blob 地址。不对外部地址直接执行下载。
+const IMAGE_LIMIT = 64 * 1024 * 1024;
+const VIDEO_LIMIT = 256 * 1024 * 1024;
 const held = new Map();
 const types = {
   jpg:'image/jpeg', png:'image/png', webp:'image/webp', avif:'image/avif',
   gif:'image/gif', bmp:'image/bmp', ico:'image/x-icon', svg:'image/svg+xml',
-  tiff:'image/tiff'
+  tiff:'image/tiff', mp4:'video/mp4', mov:'video/quicktime', webm:'video/webm'
 };
-const invalid = message => Object.assign(new Error(message), { retryable:false });
 
-function identify(buf) {
-  const b = new Uint8Array(buf, 0, Math.min(64, buf.byteLength));
-  const header = String.fromCharCode(...b);
-  if (header.startsWith('\x89PNG\r\n\x1a\n')) return 'png';
-  if (header.startsWith('\xff\xd8\xff')) return 'jpg';
-  if (/^GIF8[79]a/.test(header)) return 'gif';
-  if (header.startsWith('RIFF') && header.slice(8,12) === 'WEBP') return 'webp';
-  if (header.slice(4,8) === 'ftyp' && /avif|avis/.test(header)) return 'avif';
-  if (header.startsWith('BM')) return 'bmp';
-  if (header.startsWith('\0\0\x01\0')) return 'ico';
-  if (/^(II\x2a\0|MM\0\x2a)/.test(header) && buf.byteLength >= 16) {
-    const data = new DataView(buf);
-    const le = b[0] === 73;
-    const offset = data.getUint32(4,le);
-    if (offset >= 8 && offset + 2 < buf.byteLength) {
-      const count = data.getUint16(offset,le);
-      if (count && offset+6+count*12 <= buf.byteLength) return 'tiff';
+// 只探测首段。即使服务器忽略 Range，也只读取有界前缀，结束后由 fetchMedia 中止剩余传输。
+const PROBE_LIMIT=128*1024;
+async function probeKind(resp) {
+  if(!resp.ok || !resp.body)return {ok:false};
+  const range=resp.headers.get('content-range');
+  if((resp.status===206||range) && !/^bytes 0-\d+\//i.test(range))return {ok:false};
+  const bytes=new Uint8Array(PROBE_LIMIT);
+  const reader=resp.body.getReader();
+  let n=0,checkpoint=64;
+  while(n<PROBE_LIMIT) {
+    const {value,done}=await reader.read();
+    if(done)break;
+    const count=Math.min(PROBE_LIMIT-n,value.length);
+    bytes.set(value.subarray(0,count),n);
+    n+=count;
+    if(n>=checkpoint){
+      const result=probeImageKind(new DataView(bytes.buffer,0,n));
+      if(result)return result;
+      checkpoint=n*2;
     }
   }
-  if (header.replace(/^\xef\xbb\xbf/, '').trimStart().startsWith('<')) {
-    const source = new TextDecoder().decode(buf);
-    if (/<!(?:DOCTYPE|ENTITY)\b/i.test(source)) throw invalid('不支持含外部声明的 SVG');
-    const doc = new DOMParser().parseFromString(source,'image/svg+xml');
-    const root = doc.documentElement;
-    if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg') throw invalid('返回了网页或无效的 SVG');
-    for (const node of [root,...root.querySelectorAll('*')]) {
-      if (['script','foreignobject','iframe','set','animate','animatetransform','animatemotion'].includes(node.localName.toLowerCase())
-          || [...node.attributes].some(a => /^on/i.test(a.localName) || /^\s*javascript:/i.test(a.value))) {
-        throw invalid('跳过包含活动内容的 SVG');
-      }
-    }
-    return 'svg';
-  }
-  throw invalid('内容不是支持的图片格式');
+  return probeImageKind(new DataView(bytes.buffer,0,n))||{ok:false};
 }
 
-async function readImage(resp, controller, expected) {
+async function readMedia(resp, controller, expected, media) {
   if (!resp.ok) throw Object.assign(new Error('HTTP ' + resp.status),
     {retryable: [408,429,500,502,503,504].includes(resp.status)});
+  if (resp.status===206 || resp.headers.has('content-range'))throw invalid('只获取到部分内容，请选择完整媒体直链');
   const mime = resp.headers.get('content-type') || '';
-  if (/html|json/i.test(mime)) throw invalid('服务器返回了网页或 JSON');
-  if (+resp.headers.get('content-length') > LIMIT) throw invalid('图片超过 64 MiB');
-  if (!resp.body) throw invalid('图片内容为空');
+  if (/html|json|mpegurl|dash\+xml/i.test(mime)) throw invalid('该地址返回了网页、接口数据或播放列表');
+  if (!media.video && /^video\//i.test(mime))throw invalid('请在视频或动图中打开该内容');
+  const limit=media.video ? VIDEO_LIMIT : IMAGE_LIMIT;
+  const tooLarge=()=>invalid(media.video?'视频超过 256 MiB':'图片超过 64 MiB');
+  if (+resp.headers.get('content-length') > limit) throw tooLarge();
+  if (!resp.body) throw invalid('媒体内容为空');
   const reader = resp.body.getReader();
   const chunks = [];
+  const header=new Uint8Array(128);
   let n = 0;
   for (;;) {
     const {value,done} = await reader.read();
     if (done) break;
+    if(n+value.byteLength>limit){controller.abort();throw tooLarge();}
+    // 未声明视频类型的二进制响应也尽早中止，避免图墙滚动时下载整个视频。
+    if(n<header.length && !media.video){
+      header.set(value.subarray(0,header.length-n),n);
+      if(n+value.length>=header.length && videoHeader(new DataView(header.buffer))) {
+        throw invalid('请在视频或动图中打开该内容');
+      }
+    }
     n += value.byteLength;
-    if (n > LIMIT) { controller.abort(); throw invalid('图片超过 64 MiB'); }
     chunks.push(value);
   }
-  if (!n) throw invalid('图片内容为空');
-  const buf = await new Blob(chunks).arrayBuffer();
+  if (!n) throw invalid('媒体内容为空');
+  // 只保留一份 Blob 供预览或写入，slice 用于更正 MIME，不做转码。
+  const file = new Blob(chunks);
   chunks.length = 0;
-  const ext = identify(buf);
-  if (expected && ['tiff','svg'].includes(ext)) throw invalid('无法校验原图像素，跳过保存');
-  const blob = new Blob([buf], {type:types[ext]});
+  const buf = await file.arrayBuffer();
+  const {ext,kind} = describeMedia(buf,media);
+  if (expected && (media.video || ['tiff','svg'].includes(ext))) throw invalid('无法校验原图像素，跳过保存');
+  const blob = file.slice(0,file.size,types[ext]);
   const url = URL.createObjectURL(blob);
   try {
-    if (ext !== 'tiff' && ext !== 'svg') {
+    if (!media.video && ext !== 'tiff' && ext !== 'svg') {
       // 无界面文档没有可见渲染帧，直接从 Blob 解码，避免等待 img.decode()。
       let timeout;
       try {
@@ -90,10 +94,13 @@ async function readImage(resp, controller, expected) {
       }
       finally {clearTimeout(timeout);}
     }
-    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256',buf));
-    const digest = Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
+    let digest='';
+    if (media.digest!==false){
+      const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256',buf));
+      digest = Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
+    }
     held.set(url,{time:Date.now(),blob});
-    return {ok:true, url, ext, digest, bytes:n};
+    return {ok:true, url, ext, kind, digest, bytes:n};
   } catch (e) {
     URL.revokeObjectURL(url);
     throw e;
@@ -108,20 +115,25 @@ setInterval(() => {
   for (const [url,{time}] of held) if (Date.now()-time>30*60*1000) release(url);
 }, 60000);
 
-async function fetchImage(url,expected,source,authorized) {
+async function fetchMedia({url,expected,source,authorized,media={}}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
+  const timer = setTimeout(() => controller.abort(), media.probe?12000:media.video?180000:45000);
   try {
     const {credentials}=imagePolicy(url,source,authorized);
-    const response=await fetch(url,{method:'GET',signal:controller.signal,credentials,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
-    return await readImage(response,controller,expected);
+    const headers=media.probe?{Range:'bytes=0-'+(PROBE_LIMIT-1)}:undefined;
+    const response=await fetch(url,{method:'GET',headers,signal:controller.signal,credentials,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
+    if(media.probe)return await probeKind(response);
+    return await readMedia(response,controller,expected,media);
   } catch (e) {
-    return {ok:false, error:e.name==='AbortError'?'请求超时':e.name==='TypeError'?'图片请求失败，请核对图源授权或是否存在跳转':e.message, retryable:e.retryable ?? true};
+    return {ok:false, error:e.name==='AbortError'?'请求超时':e.name==='TypeError'?'媒体请求失败，请核对来源授权或是否存在跳转':e.message, retryable:e.retryable ?? true};
   } finally {
     clearTimeout(timer);
     controller.abort();
   }
 }
+
+// 下载与主动大图预览共享一个视频处理名额，避免同时分配多个大型缓冲区。
+let videoQueue=Promise.resolve();
 chrome.runtime.onMessage.addListener((msg,sender,reply) => {
   if (sender.id !== chrome.runtime.id || msg?.target !== 'offscreen') return false;
   if(sender.url!==chrome.runtime.getURL('background.js') || sender.tab)return false;
@@ -130,6 +142,12 @@ chrome.runtime.onMessage.addListener((msg,sender,reply) => {
     return true;
   }
   if (msg.type === 'release') { release(msg.url); reply({ok:true}); return false; }
-  if (msg.type === 'fetch') { fetchImage(msg.url,msg.expected,msg.source,msg.authorized).then(reply); return true; }
+  if (msg.type === 'fetch') {
+    if(msg.media?.video){
+      videoQueue=videoQueue.then(()=>fetchMedia(msg));
+      videoQueue.then(reply);
+    }else fetchMedia(msg).then(reply);
+    return true;
+  }
   return false;
 });

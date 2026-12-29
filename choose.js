@@ -1,5 +1,13 @@
 import {readEntry,putEntry,browse,permission,authorize,locationError} from './directory.js';
 import {joinPath,siteFromUrl} from './lib.js';
+function selectionSummary(items=[]){
+  const names={image:'图片',video:'视频',animation:'动图'};
+  const tally=Object.keys(names).map(kind=>{
+    const count=items.filter(i=>(i.kind||'image')===kind).length;
+    return count?names[kind]+' '+count:'';
+  }).filter(Boolean);
+  return tally.join(' · ');
+}
 const el=id=>document.getElementById(id);
 const id=location.hash.slice(1);
 let hint,job,submitting=false;
@@ -24,13 +32,13 @@ function lock(value){
 async function boot(){
   const key='choice:'+id;
   job=(await chrome.storage.session.get(key))[key];
-  if(!job)return done('本批次已结束','如需再次下载，请回到图库或网页选择图片。');
+  if(!job)return done('本批次已结束','如需再次下载，请回到图库或网页选择媒体。');
   hint=await readEntry('hint:'+id);
   const {reason,msg,target}=job;
   document.querySelector('main').classList.toggle('private',!!target.privateMode);
   const works=msg.items?.some(w=>w.workId);
   const all=msg.type==='download-author';
-  const count=all?'这位画师的全部可访问静态作品':msg.items?.length+(works?' 部作品，包含所有静态原图':' 张图片');
+  const count=all?'这位画师的全部可访问静态作品':works?msg.items.length+' 部作品，包含所有静态原图':selectionSummary(msg.items);
   el('details').textContent=siteFromUrl(msg.pageUrl)+' · '+count;
   if(reason==='retry'){
     el('heading').textContent='重新授权保存目录';

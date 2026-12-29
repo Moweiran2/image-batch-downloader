@@ -1,6 +1,7 @@
 export async function scanPage(opts) {
   const o = Object.assign(
     {
+      quality: 'hd',
       autoScroll: false,
       scrollDelay: 240,
       includeBackgrounds: true,
@@ -167,38 +168,188 @@ export async function scanPage(opts) {
     return result;
   }
 
+  // scanPage 会被单独注入网页，所有辅助函数都必须留在函数内。
+  const videoExts = new Set(['mp4','m4v','mov','webm']);
+  const animations = new Set(['gif','apng']);
+  const mediaExts = new Set([...videoExts,...animations,'jpg','png','jpeg','webp','svg','ico','bmp','avif','tiff','tif','jfif']);
+  const formatOf = raw => {
+    if (!raw) return '';
+    const u=new URL(raw);
+    const suffix=u.protocol==='data:' ? raw.match(/^data:image\/([a-z]+)/i)?.[1]
+      : u.pathname.match(/\.([a-z0-9]{2,5})(?::\w+)?$/i)?.[1];
+    const ext=String(suffix||'').toLowerCase();
+    const hint=u.searchParams.get('format')||u.searchParams.get('fm')||u.searchParams.get('type')||'';
+    const format=mediaExts.has(ext) ? ext : hint.toLowerCase().replace(/^(image|video)\//,'');
+    return mediaExts.has(format) ? format.replace(/^jpeg$/,'jpg') : '';
+  };
+  const isX = u => /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(u.origin);
+  const embed = u => /^https:\/\/platform\.(?:twitter|x)\.com$/.test(u.origin) && u.pathname==='/embed/Tweet.html';
+  const xPage = isX(location) || embed(location);
+  if(xPage&&/^\/(?:i\/)?(?:messages|chat|settings)(?:\/|$)/i.test(location.pathname)){
+    return {frame:'top',page:{url:location.origin+'/',title:'X',problem:'请打开 X 帖子或公开时间线后再扫描。'},items:[],total:0,limited:false};
+  }
+  const xPosts = new Map();
+  const knownPosters = new Set();
+  const unsupported = new Set();
+  const snapshot = location.href;
   let limited=false, dataBytes=0;
-  const add = (raw, meta) => {
-    if (!raw) return;
-    const url = usable(raw);
+  const add = (raw, meta={}) => {
+    const url=usable(raw);
     if (!url) return;
-    if (url.startsWith('blob:')) return;
-    if (url.startsWith('data:')) {
-      if (!o.includeDataUrls || !/^data:image\//i.test(url)) return;
-    } else if (!/^https?:/i.test(url)) {
-      return;
-    }
-
-    const info = meta || {};
-    const width = Math.max(0, Math.round(info.width || 0));
-    const height = Math.max(0, Math.round(info.height || 0));
-    const name = info.name ? String(info.name).slice(0, 80) : '';
-
-    const prev = index.get(url);
+    const width=Math.max(0,Math.round(meta.width||0)), height=Math.max(0,Math.round(meta.height||0));
+    const name=String(meta.name||'').trim().slice(0,80);
+    const ext=meta.ext || formatOf(url);
+    const kind=meta.kind || (animations.has(ext) ? 'animation' : videoExts.has(ext) ? 'video' : 'image');
+    const prev=index.get(url);
     if (prev) {
-      if (width > prev.width) prev.width = width;
-      if (height > prev.height) prev.height = height;
-      if (!prev.name && name) prev.name = name;
+      if (width > prev.width) prev.width=width;
+      if (height > prev.height) prev.height=height;
+      if (!prev.name && name) prev.name=name;
+      if (!prev.thumb && meta.thumb) prev.thumb=meta.thumb;
+      if (meta.motionVideo) {prev.motionVideo=true;prev.kind='animation';}
+      if (meta.postId && !prev.postId) prev.postId=meta.postId;
+      if (meta.mediaIndex && !prev.mediaIndex) prev.mediaIndex=meta.mediaIndex;
       return;
     }
-
-    if (items.length >= limit) { limited=true; return; }
-    if (url.startsWith('data:') && (dataBytes+=url.length)>1024*1024) { limited=true; return; }
-    const item = { url, width, height, name, from: info.from || 'img', origin:location.origin,
-      alternatives:info.alternatives||[], hd:!!info.hd };
-    index.set(url, item);
+    if (items.length>=limit) {limited=true; return;}
+    if (url.startsWith('data:') && (dataBytes+=url.length)>1024*1024) {limited=true; return;}
+    const item={url,width,height,name,ext,kind,from:meta.from||'img',origin:location.origin,
+      alternatives:meta.alternatives||[],hd:!!meta.hd};
+    if (meta.thumb) item.thumb=meta.thumb;
+    if (meta.motionVideo) item.motionVideo=true;
+    if (xPage) {item.postId=meta.postId||'';item.mediaIndex=meta.mediaIndex||0;}
+    index.set(url,item);
     items.push(item);
   };
+
+  // X 信息流常只提供 blob: 播放器。仅带回已加载媒体所在帖的公开编号与封面，
+  // 不读取页面脚本、登录数据、私信链接或外部播放器，也不请求接口。
+  function status(raw) {
+    if (!raw) return null;
+    const u=new URL(raw);
+    if (embed(u)) {
+      const id=u.searchParams.get('id');
+      return /^[1-9]\d{0,19}$/.test(id) ? {postId:id,mediaIndex:0} : null;
+    }
+    if (!isX(u)) return null;
+    const m=/^\/(?:[\w]+|i\/web)\/status(?:es)?\/([1-9]\d{0,19})(?:\/(?:video|photo)\/([1-4]))?\/?$/.exec(u.pathname);
+    return m ? {postId:m[1],mediaIndex:Number(m[2]||0)} : null;
+  }
+  const currentPost=xPage ? status(snapshot) : null;
+  const playerSelector='[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="gifPlayer"]';
+  function mediaPost(el) {
+    const direct=status(usable(el.closest('a[href]')?.href));
+    if (direct) return direct;
+    const article=el.closest('article,[data-testid="tweet"]');
+    const stamp=article?.querySelector('a[href*="/status/"] time');
+    const byTime=status(usable(stamp?.closest('a')?.href));
+    if (byTime) return byTime;
+    const link=article?.querySelector('a[href*="/status/"]');
+    const byLink=status(usable(link?.href));
+    if (byLink && !link.closest('[data-testid="tweetText"]')) return {postId:byLink.postId,mediaIndex:0};
+    return currentPost || {};
+  }
+  function xPoster(raw) {
+    const url=usable(raw);
+    return /^https:\/\/pbs\.twimg\.com\/(?:tweet_video_thumb|ext_tw_video_thumb|amplify_video_thumb|media)\/[^?#]{1,512}(?:\?[^#]{1,512})?$/.test(url) ? url : '';
+  }
+  function hint(post,thumb='',kind='') {
+    if (!post?.postId) return;
+    const id=post.postId,i=post.mediaIndex||0;
+    const prefix=id+'/'+i+'/';
+    const key=prefix+(thumb ? new URL(thumb).pathname : '');
+    if (!thumb && knownPosters.has(prefix)) return;
+    if (thumb) {xPosts.delete(prefix); knownPosters.add(prefix);}
+    if (xPosts.size>=limit && !xPosts.has(key)) {limited=true; return;}
+    const prev=xPosts.get(key);
+    if (!prev || kind==='animation') xPosts.set(key,{id,thumb,kind,index:i});
+  }
+  const isGifVideo=(el,url,thumb) => /\/tweet_video(?:_thumb)?\//.test(url+' '+thumb)
+    || !!el.closest('[data-type="gif" i],[data-media-type="animated_gif" i],[data-testid="gifPlayer" i]')
+    || /^(?:animated )?gif(?: 动图)?$/i.test((el.getAttribute('aria-label')||'').trim());
+  function xMedia(el,raw) {
+    const thumb=xPoster(raw);
+    if (!thumb) return;
+    const post=mediaPost(el);
+    const u=new URL(thumb);
+    if (!u.pathname.startsWith('/media/') || el.closest(playerSelector)) {
+      hint(post,thumb,isGifVideo(el,'',thumb)?'animation':'video');
+      return;
+    }
+    // 原图仍由原来的 CDN 提供，兼容旧版 .jpg:large 及新版 ?format=jpg&name=small。
+    if (o.quality!=='current') {
+      if (/\.(?:jpe?g|png|webp|gif)(?::\w+)?$/i.test(u.pathname) && !u.searchParams.has('format')) {
+        u.pathname=u.pathname.replace(/:\w+$/,'')+':orig';
+      } else {
+        u.searchParams.set('name','orig');
+      }
+    }
+    const name=el.getAttribute('alt')||'';
+    const hd=u.href!==thumb;
+    const dims=hd ? {} : {width:el.naturalWidth,height:el.naturalHeight};
+    add(u.href,{...post,...dims,thumb,name,hd,alternatives:hd?[thumb]:[]});
+    if (hd && o.quality==='all') add(thumb,{...post,name,width:el.naturalWidth,height:el.naturalHeight});
+  }
+
+  // 只收集文件直链。播放器的 blob、分段媒体及播放列表不能直接当作视频保存。
+  function videoSource(raw,node) {
+    const url=usable(raw);
+    if (!url || !url.startsWith('http') || (xPage&&!url.startsWith('https://video.twimg.com/'))) return null;
+    const u=new URL(url), ext=formatOf(url);
+    const type=(node.getAttribute('type')||'').toLowerCase().split(';')[0].trim();
+    if (/mpegurl|dash\+xml|mpegts/.test(type) ||
+        /(?:^|[./=])(?:m3u8?|mpd|m4s|ism|ts|dash|hls)(?:$|[/?&])/i.test(u.pathname+u.search)) return null;
+    const mimeExt=({'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/x-m4v':'m4v'})[type];
+    if (!videoExts.has(ext)) {
+      if (ext || (type && !mimeExt) || (node.localName==='a' && !mimeExt)) return null;
+      if (!mimeExt && /\.(?:ogv|ogg|avi|mkv|flv|mp3|m4a|wav|aac|wmv|3gp|mpg|mpeg|m2ts)$/i.test(u.pathname)) return null;
+    }
+    const size=u.pathname.match(/\/(\d{2,5})x(\d{2,5})\//);
+    const w=Number(node.getAttribute('data-width')||size?.[1])||0;
+    const h=Number(node.getAttribute('data-height')||size?.[2]||node.getAttribute('size')||node.getAttribute('label')?.match(/(\d{2,5})p/i)?.[1])||0;
+    return {url,ext:ext||mimeExt||'mp4',w,h};
+  }
+  function video(el) {
+    const anchor=el.localName==='a';
+    const current=usable(el.currentSrc);
+    const candidates=new Map();
+    function collect(node,raw) {
+      const entry=videoSource(raw,node);
+      if (entry && (!candidates.has(entry.url)||entry.h)) candidates.set(entry.url,entry);
+    }
+    if (anchor) collect(el,el.href);
+    else {
+      collect(el,current);
+      for (const node of [el,...el.querySelectorAll('source')]) {
+        for (const attr of ['src','data-src','data-video-src']) collect(node,node.getAttribute(attr));
+      }
+    }
+    const post=xPage ? mediaPost(el) : {};
+    const player=el.closest(playerSelector+',[data-testid="tweetPhoto"]');
+    const poster=el.getAttribute('poster')||el.getAttribute('data-poster')||
+      (anchor ? el.querySelector('img')?.src : player?.querySelector('img')?.src);
+    const posterUrl=xPage ? xPoster(poster) : usable(poster);
+    const thumb=posterUrl.startsWith('http')?posterUrl:'';
+    const choices=[...candidates.values()];
+    const motion=isGifVideo(el,choices[0]?.url||'',thumb);
+    const kind=motion?'animation':'video';
+    if (xPage) hint(post,thumb,kind);
+    if (!choices.length) {
+      if (!anchor && !post.postId) unsupported.add(el);
+      return;
+    }
+    unsupported.delete(el);
+    if (o.quality==='current') choices.sort((a,b)=>Number(b.url===current)-Number(a.url===current));
+    else choices.sort((a,b)=>b.h-a.h||b.w-a.w);
+    const name=el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('download')||'';
+    for (const choice of o.quality==='all' ? choices : choices.slice(0,1)) {
+      const {url,ext,w,h}=choice;
+      const width=w||(url===current?el.videoWidth:0),height=h||(url===current?el.videoHeight:0);
+      const alternatives=o.quality==='all'?[]:choices.filter(c=>c.url!==url && c.ext===ext).slice(0,2).map(c=>c.url);
+      add(url,{...post,width,height,kind,ext,thumb,name,alternatives,from:'video',motionVideo:motion,
+        hd:o.quality==='hd'&&choices.length>1&&url!==current});
+    }
+  }
 
   const BG_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
 
@@ -209,12 +360,36 @@ export async function scanPage(opts) {
   const handleElement = (el) => {
     const tag = el.localName;
 
+    if (tag==='video') {video(el); return;}
+    if (xPage) {
+      // 跳过头像、表情、卡片封面和页面图标。某些未播放的帖子只有静态封面或占位播放器。
+      if (tag==='img') xMedia(el,el.currentSrc||el.getAttribute('src')||el.getAttribute('data-src'));
+      else if (tag==='a' && /^https:\/\/video\.twimg\.com\//.test(el.href) && videoExts.has(formatOf(el.href))) video(el);
+      else if (el.matches(playerSelector) && !el.querySelector('video,img,'+playerSelector)) {
+        hint(mediaPost(el),'',isGifVideo(el,'','')?'animation':'video');
+      } else if (el.style?.backgroundImage?.includes('pbs.twimg.com/') && !el.parentElement?.querySelector('img')) {
+        const raw=el.style.backgroundImage.match(/url\(["']?([^"')]+)/)?.[1];
+        if (raw) xMedia(el,raw);
+      }
+      return;
+    }
+    if ((tag==='img'||tag==='a') && el.closest('video')) return;
+    if (tag==='a') {
+      const link=usable(el.getAttribute('href'));
+      if (!link || !link.startsWith('http')) return;
+      const ext=formatOf(link);
+      if (videoExts.has(ext) || /^video\/(?:mp4|webm|quicktime|x-m4v)$/i.test(el.type)) video(el);
+      else if (animations.has(ext)) add(link,{from:'link',name:el.download||el.title});
+      return;
+    }
+
     if (tag === 'img') {
       const attr = name => el.getAttribute(name) || '';
       const current=usable(el.currentSrc || el.src);
       const full=['data-original','data-full','data-large','data-hi-res','data-origin','data-actualsrc']
         .map(k=>usable(attr(k))).filter(Boolean);
       const link=usable(el.closest?.('a[href]')?.getAttribute('href'));
+      if (link && link.startsWith('http') && (videoExts.has(formatOf(link)) || animations.has(formatOf(link)))) return;
       if (link && /^https?:/i.test(link) && /\.(jpe?g|png|gif|bmp|avif|webp|tiff?|svg)$/i.test(new URL(link).pathname)) {
         full.push(link);
       }
@@ -299,52 +474,67 @@ export async function scanPage(opts) {
     }
   };
 
-  // 先整页滚一遍，触发 loading="lazy" 和基于 IntersectionObserver 的懒加载
+  // 虚拟列表会移除离屏节点，每次滚动都记录一次。X 从当前信息流位置开始，
+  // 只滚动有限的初始范围，避免不断加载而无法结束。
   const autoScroll = async () => {
     if (!o.autoScroll || !isTop) return;
-    try {
-      const startY = window.scrollY || 0;
-      const viewport = Math.max(window.innerHeight || 0, 320);
-      const docEl = document.documentElement;
-      const total = Math.max(
-        docEl ? docEl.scrollHeight : 0,
-        document.body ? document.body.scrollHeight : 0
-      );
-      const step = Math.max(280, Math.round(viewport * 0.85));
-      let y = 0;
-      let guard = 0;
-      while (guard < 80 && y < total) {
-        window.scrollTo(0, y);
-        await sleep(Math.max(60, o.scrollDelay));
-        // 虚拟列表会移除离屏节点，滚动时分段记录当时可见的图片。
-        for (const image of document.images) {
-          const box = image.getBoundingClientRect();
-          if (box.bottom >= 0 && box.top < viewport) handleElement(image);
-        }
-        if (items.length>=limit) { limited=true; break; }
-        y += step;
-        guard += 1;
+    const startY=window.scrollY||0;
+    const viewport=Math.max(window.innerHeight||0,320);
+    const total=Math.max(document.documentElement?.scrollHeight||0,document.body?.scrollHeight||0);
+    const step=Math.max(280,Math.round(viewport*.85));
+    const targets=xPage ? 'img,video,'+playerSelector : 'img,video,a[href]';
+    const collect=()=>{
+      for (const node of document.querySelectorAll(targets)) {
+        if (items.length>=limit || xPosts.size>=limit) {limited=true; break;}
+        const box=node.getBoundingClientRect();
+        if (box.bottom>=0 && box.top<viewport) handleElement(node);
       }
-      window.scrollTo(0, startY);
-      await sleep(Math.max(120, o.scrollDelay));
-    } catch (err) {
-      // 页面禁止滚动时忽略
+    };
+    try {
+      if (xPage) collect();
+      let y=xPage?startY:0;
+      for (let i=0;i<80 && y<total && snapshot===location.href;i++,y+=step) {
+        if (items.length>=limit || xPosts.size>=limit) {limited=true;break;}
+        window.scrollTo(0,y);
+        await sleep(Math.max(60,o.scrollDelay));
+        collect();
+      }
+    } catch {
+      // 页面禁止滚动时仍继续扫描已加载内容。
+    } finally {
+      if (snapshot===location.href) {
+        window.scrollTo(0,startY);
+        await sleep(Math.max(120,o.scrollDelay));
+      }
     }
   };
 
   await autoScroll();
   bgDeadline=Date.now()+3000;
-  walk(document, 0);
+  walk(document,0);
 
+  const resultPage = {
+    url: String(location.href),
+    title: String(document.title || ''),
+    base: String(document.baseURI),
+    unsupportedVideoCount:unsupported.size,
+  };
+  if (xPage) {
+    // 公开详情页可能尚未渲染媒体节点。只补当前帖子，不跟随正文中的其他帖子链接。
+    const detail=currentPost?.postId;
+    if (detail && !items.some(item=>item.postId===detail) && ![...xPosts.values()].some(p=>p.id===detail)) hint(currentPost);
+    resultPage.xPosts=[...xPosts.values()];
+    if (snapshot!==location.href) {
+      items.length=0;
+      resultPage.xPosts=[];
+      resultPage.problem='页面已切换，请重新扫描。';
+    }
+  }
   return {
-    page: {
-      url: String(location.href),
-      title: String(document.title || ''),
-      base: String(document.baseURI),
-    },
-    frame: isTop ? 'top' : 'sub',
-    items: items.slice(0, limit),
-    total: items.length,
+    page:resultPage,
+    frame:isTop?'top':'sub',
+    items:items.slice(0,limit),
+    total:items.length,
     limited,
   };
 }

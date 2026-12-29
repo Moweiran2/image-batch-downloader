@@ -13,17 +13,17 @@
     <aside>
       <div class="brand">
         <img src="icons/icon128.png" alt="">
-        <div><strong>批量图片下载器</strong><span>v<span id="appVersion">1.5.2</span></span></div>
+        <div><strong>批量图片下载器</strong><span>v<span id="appVersion">1.6.1</span></span></div>
       </div>
       <nav aria-label="设置分区">
         <a href="#appearance" aria-current="location"><i aria-hidden="true" data-icon="sun"></i>外观</a>
         <a href="#location"><i aria-hidden="true" data-icon="folder"></i>保存位置</a>
         <a href="#download"><i aria-hidden="true" data-icon="download"></i>下载与保存</a>
-        <a href="#scan"><i aria-hidden="true" data-icon="scanImage"></i>图片扫描</a>
+        <a href="#scan"><i aria-hidden="true" data-icon="scanImage"></i>媒体扫描</a>
         <a href="#privacy"><i aria-hidden="true" data-icon="shield"></i>隐私与安全</a>
         <a href="#help"><i aria-hidden="true" data-icon="info"></i>帮助与权限</a>
       </nav>
-      <p class="privacy" data-icon="shield">图片与任务记录在本机处理</p>
+      <p class="privacy" data-icon="shield">媒体与任务记录在本机处理</p>
     </aside>
     <main>
       <header>
@@ -50,7 +50,15 @@
           <span class="choice" data-icon="moon">深色</span>
         </button>
         </div>
-        <p class="theme-note">切换后立即生效，弹窗和图库会一起更新。</p>
+        <div class="palette-row">
+          <div><h3>强调色</h3><p id="colorNote" class="theme-note">切换后立即应用到弹窗、图库和设置页。</p></div>
+          <div class="palette" role="group" aria-label="强调色">
+            <button type="button" data-color="jade" aria-pressed="true"><i></i>松石</button>
+            <button type="button" data-color="blue" aria-pressed="false"><i></i>靛蓝</button>
+            <button type="button" data-color="iris" aria-pressed="false"><i></i>紫罗兰</button>
+            <button type="button" data-color="clay" aria-pressed="false"><i></i>朱橙</button>
+          </div>
+        </div>
       </section>
       <form id="form" novalidate>
         <section id="location">
@@ -105,7 +113,7 @@
             <button type="button" data-step="1" data-icon="plus" aria-label="增加自动重试次数"></button>
           </div>
           </div>
-          <div class="row"><div class="caption"><label for="dedupe">同一批图片按内容去重</label><p>相同的文件只保存一份。Pixiv 原图始终逐页保留。</p></div><input id="dedupe" type="checkbox" role="switch"></div>
+          <div class="row"><div class="caption"><label for="dedupe">同一批媒体按内容去重</label><p>相同的文件只保存一份。Pixiv 原图始终逐页保留。</p></div><input id="dedupe" type="checkbox" role="switch"></div>
           <div class="row"><div class="caption"><label for="indexPrefix">文件名前加序号</label><p>用 001、002 等序号保留网页中的排列顺序。</p></div><input id="indexPrefix" type="checkbox" role="switch"></div>
           <div class="row paths">
             <div class="caption">
@@ -122,11 +130,11 @@
           </div>
         </section>
         <section id="scan">
-          <h2 data-icon="scanImage">图片扫描</h2>
+          <h2 data-icon="scanImage">媒体扫描</h2>
           <div class="row">
-            <div class="caption"><label for="quality">图片来源</label><p>在 Pixiv 搜索或画师页选择「优先高清」，即可跨页勾选并下载整部原图。</p></div>
-            <label class="select-field"><select id="quality" aria-label="图片来源">
-              <option value="hd">优先高清</option><option value="current">当前显示图优先</option><option value="all">列出各分辨率</option>
+            <div class="caption"><label for="quality">媒体来源</label><p>在 Pixiv 搜索或画师页选择「优先高清」，即可跨页勾选并下载整部原图。</p></div>
+            <label class="select-field"><select id="quality" aria-label="媒体来源">
+              <option value="hd">优先高清</option><option value="current">当前显示优先</option><option value="all">列出各分辨率</option>
             </select></label>
           </div>
           <div class="row">
@@ -138,7 +146,7 @@
           </div>
           <div class="row"><div class="caption"><label for="includeBackgrounds">扫描网页背景图</label><p>识别使用 CSS 背景显示的图片，扫描时间可能稍长。</p></div><input id="includeBackgrounds" type="checkbox" role="switch"></div>
           <div class="row"><div class="caption"><label for="includeDataUrls">包含内联图片</label><p>小于 256 KiB 的 data 地址仅用于预览，全选和批量下载时会跳过。</p></div><input id="includeDataUrls" type="checkbox" role="switch"></div>
-          <div class="row"><div class="caption"><label for="autoScroll">打开弹窗时自动滚动</label><p>从页首滚动到页尾，加载滚动后才会显示的图片。</p></div><input id="autoScroll" type="checkbox" role="switch"></div>
+          <div class="row"><div class="caption"><label for="autoScroll">打开弹窗时自动滚动</label><p>从页首滚动到页尾，加载滚动后才会显示的媒体。</p></div><input id="autoScroll" type="checkbox" role="switch"></div>
           <div class="row">
             <div class="caption"><label for="autoScrollDelay">滚动停留时间</label><p>每次滚动后停留 60–2000 毫秒，网速慢时可适当调高。</p></div>
             <div class="stepper">
@@ -160,8 +168,8 @@
           <h2 data-icon="shield">隐私与安全</h2>
           <div class="protection">
             <i data-icon="shield" aria-hidden="true"></i>
-            <div><strong>图片默认不发送 Cookie</strong>
-            <p>仅 Pixiv 官方作品和列表接口按需使用登录状态。图片请求拒绝跳转，普通网站按站授权。</p></div>
+            <div><strong>媒体默认不发送 Cookie</strong>
+            <p>仅 Pixiv 官方作品和列表接口按需使用登录状态。媒体请求拒绝跳转，普通网站按站授权。</p></div>
           </div>
           <div class="row">
             <div class="caption"><label for="privateMode">无痕下载</label>
@@ -178,8 +186,8 @@
             <div class="site-entry"><input type="url" autocomplete="off" spellcheck="false" id="siteInput" placeholder="https://images.example.com" aria-label="网站地址"><button id="grantSite" type="button" class="line">授权此站</button></div>
             <div id="grants"></div>
             <p id="accessMessage" role="status" hidden></p>
-            <details><summary>登录图片和隐私说明</summary>
-              <p>普通网站授权不等于允许携带 Cookie。仅对确实需要登录的普通网站，可单独允许一个 HTTPS 来源在本次会话中使用同源登录状态。无痕下载不启用这一例外。Pixiv 及其图片域始终不允许设置此例外。</p>
+            <details><summary>媒体登录和隐私说明</summary>
+              <p>普通网站授权不等于允许携带 Cookie。仅对确实需要登录的普通网站，可单独允许一个 HTTPS 来源在本次会话中使用同源登录状态。无痕下载不启用这一例外。Pixiv、X 和相应的媒体域名不允许设置此例外。</p>
               <p>浏览器管理的站点权限可以在上方撤销。扩展不会保存 Cookie 值，不提供统计或上传服务。网页勾选状态可能被当前网站观察，敏感内容建议使用独立图库。</p>
               <p>设置仅在本机保存。任务和跨页选择使用会话存储，登录状态仍由网站和浏览器管理。清理本机记录无法抹除服务器日志。使用新标签页打开链接时，浏览器可能使用登录状态。</p>
             </details>
@@ -192,20 +200,24 @@
           <p>在「保存位置」选择「固定文件夹」，点「浏览」选择文件夹，允许写入后点「保存设置」。需要经常换位置时可选「每批选择」，发起下载后会打开本批的确认页。选择和目录授权只保存在当前浏览器配置中。</p>
           <p>选择独立位置后，请在图库的任务栏查看完成数和失败原因。直接写入的文件不会出现在 Edge 下载历史里。浏览器可能要求再次授权，点「重试」按提示操作。取消不会改存到其他目录。清除记忆并保存不会删除任何图片。</p>
         </details>
-        <details><summary>怎样选择和下载图片？</summary>
-          <p>打开普通网页，从浏览器工具栏点击本扩展。按名称搜索，或打开「筛选」设置尺寸、格式和排序。点缩略图预览，点左上角圆圈或图片名称勾选，按住 Shift 可连续选择。点击 ⓘ 可常显名称和尺寸。选好后，点底部悬浮栏里的下载按钮。</p>
+        <details><summary>怎样分开下载图片、视频和动图？</summary>
+          <p>打开普通网页，从浏览器工具栏点击本扩展。先点「图片」「视频」或「动图」，再点其他分类可组合。全选和下载只针对当前结果。用「检测动图」识别尚未载入的动态图片。按名称搜索，或打开「筛选」设置尺寸、格式和排序。点缩略图预览，点左上角圆圈或文件名称勾选，按住 Shift 可连续选择。点击 ⓘ 可常显名称和尺寸。选好后，点底部悬浮栏里的下载按钮。</p>
           <p>可在网格与瀑布流之间切换。图库中按 F 专注浏览，按 Esc 返回，按 / 搜索。左上角圆圈用于勾选图片，任务栏中的已选预览可点击放大。在宽窗口中预览普通图片时，可以点底部相邻的缩略图切换。关闭图库后，已提交的下载仍会在后台继续。下载期间请保持浏览器运行。</p>
+        </details>
+        <details><summary>怎样下载 X 网页中的媒体？</summary>
+          <p>先打开 X 帖子或时间线，等播放器加载后点扩展图标。遇到授权提示，点「启用 X 媒体」允许访问 pbs.twimg.com 和 video.twimg.com。若弹窗关闭，可重新打开。无需提供账号或 Cookie。</p>
+          <p>「优先高清」选择原图或高码率 MP4。X 上标记为 GIF 的循环短片归入动图，保留 MP4 格式。看不到视频时，可在原帖加载播放器后重新扫描。只支持能取得完整文件的媒体，无法保存纯分片直播和加密视频。</p>
         </details>
         <details><summary>如何在 Pixiv 上跨页选择作品？</summary>
           <p>在搜索或画师主页选择「优先高清」。点击「自动翻页」载入后续页面，或选择「网页勾选」直接点封面。跨页选择会在同一来源标签页的相同搜索条件或同一画师范围内保留。</p>
           <p>「下载全部原图」保存已选作品的全部静态原图。「下载画师全部」直接提交该画师全部可访问静态作品，包含未勾选的作品。请在下载前确认可用空间。</p>
         </details>
-        <details><summary>为什么有些图片无法下载？</summary>
-          <p>先试试弹窗右上角的「滚动扫描」。浏览器内部页、扩展商店、PDF 阅读器等受限页面不允许扩展运行脚本。单张图片上限 64 MiB。插件无法获取需要额外权限的图片，Pixiv 原图尺寸不符时会报告失败。</p>
+        <details><summary>为什么有些媒体无法下载？</summary>
+          <p>先试试弹窗右上角的「滚动扫描」。浏览器内部页、扩展商店、PDF 阅读器等受限页面不允许扩展运行脚本。图片与普通动图上限 64 MiB，视频文件上限 256 MiB。插件无法获取需要额外权限的图片，Pixiv 原图尺寸不符时会报告失败。</p>
         </details>
         <details><summary>扩展如何使用权限和存储？</summary>
-          <p>当前标签页和脚本权限用于读取指定页面及其框架的图片。在 Pixiv 开启网页勾选后，插件可在同一标签页的相同列表中恢复勾选按钮。</p>
-          <p>预览和下载会请求图片服务器。只对扩展自身读取具体地址的请求临时设置来源。后台文档检查文件并暂存数据，下载权限用于将文件写入下载目录。</p>
+          <p>当前标签页和脚本权限用于读取指定页面及其框架的媒体。在 Pixiv 开启网页勾选后，插件可在同一标签页的相同列表中恢复勾选按钮。</p>
+          <p>预览和下载会请求媒体服务器。只对扩展自身读取具体地址的请求临时设置来源。后台文档检查文件并暂存数据，下载权限用于将文件写入下载目录。</p>
           <p>下载、扫描、主题和界面偏好保存在本机，图库搜索词不会长期保存。队列和跨页选择使用会话存储。</p>
         </details>
       </section>

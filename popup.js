@@ -1,5 +1,7 @@
 import {initGalleryLayout} from './layout.js';
-import {optionalOrigin,pattern} from './network.js';
+import {optionalOrigin,pattern,xPage} from './network.js';
+import {readX,mergeX} from './x-media.js';
+import {kindName,categoryPicker,detect,isMovie,formatOf,brief,mediaLabel,showVideo,stopVideo} from './media-ui.js';
 import {loadLocation,locationLabel} from './directory.js';
 import {openList,snapshotList,savedItems,saveItems,listenSelection,description,advance} from './pager.js';
 /**
@@ -10,7 +12,6 @@ import {
   loadSettings,
   loadUi,
   saveUi,
-  extFromUrl,
   basenameFromUrl,
   siteFromUrl, baseFolder,
 } from './lib.js';
@@ -23,7 +24,7 @@ const PAGE_SIZE = manager ? 180 : 90;
 let shownCount = PAGE_SIZE, anchor = null, lastStatus='';
 if (manager) {
   document.documentElement.classList.add('manager');
-  document.title='图片管理 · 批量图片下载器';
+  document.title='媒体管理 · 批量图片下载器';
 }
 const el = (id) => document.getElementById(id);
 
@@ -41,6 +42,117 @@ const state = {
   uiTimer: 0,
   toastTimer: 0,
 };
+
+const picker=categoryPicker(el('mediaKinds'),()=>{
+  applyFilters();
+  render();
+  notice();
+});
+let probing=null;
+function message(text,action='',run=null){
+  el('mediaNotice').hidden=!text;
+  el('mediaMessage').textContent=text;
+  const button=el('mediaAction');
+  button.hidden=!action;
+  button.textContent=action;
+  button.onclick=run;
+}
+
+function uncertain(item){
+  return item.kind==='image'&&!item.checkedType&&!item.original&&allowed(item)&&
+    ['png','webp','avif',''].includes(formatOf(item));
+}
+function notice(){
+  const page=state.page;
+  message('');
+  if(!page||workMode()||page.artwork)return;
+  if(page.xMissing?.length){
+    const pending=page.xMissing.filter(p=>p==='https://pbs.twimg.com/*'||p==='https://video.twimg.com/*');
+    message('按需授权 X 媒体服务器。请求不带 Cookie。','启用 X 媒体',async()=>{
+      try{
+        if(!await chrome.permissions.request({origins:pending}))return toast('未授权，可继续使用可访问的媒体');
+        if(page!==state.page)return;
+        delete page.xMissing;
+        el('siteGrant').hidden=true;
+        el('siteOptions').replaceChildren();
+        render();notice();
+        toast('已授权 X 媒体，可在隐私设置中撤销','ok');
+      }catch{toast('请在设置里授权 X 媒体来源','error');}
+    });
+    return;
+  }
+  if(probing){
+    message('正在检查动图格式，已检查 '+probing.done+' / '+probing.total+' 项','停止',()=>{probing=null;notice();});
+    return;
+  }
+  if(picker.selected.includes('animation')&&!picker.selected.includes('image')&&state.raw.some(uncertain)){
+    message('部分图片需读取文件才能识别动图。','检测动图',probeAnimations);
+    return;
+  }
+  if(page.xUnresolved){
+    const note='有 '+page.xUnresolved+' 条帖子未提供视频直链。请待播放器加载后重新扫描。';
+    const id=page.xFallback;
+    if(!state.location?.privateMode&&xPage(page.url)&&/^[1-9]\d{0,19}$/.test(id)){
+      message(note,'查看公开嵌入页',()=>openOriginal('https://platform.twitter.com/embed/Tweet.html?id='+id));
+    }else message(note);
+  }else if(page.unsupportedVideoCount)message('跳过 '+page.unsupportedVideoCount+' 个没有完整文件直链的播放器。');
+}
+async function probeAnimations(){
+  const queue=state.raw.filter(uncertain);
+  const run=probing={total:queue.length,done:0};
+  notice();
+  async function next(){
+    while(probing===run&&queue.length){
+      const item=queue.shift();
+      const result=await chrome.runtime.sendMessage({type:'probe-kind',url:item.url,pageUrl:state.page.url}).catch(()=>null);
+      if(result?.url)chrome.runtime.sendMessage({type:'release-preview',url:result.url}).catch(()=>{});
+      if(probing!==run)break;
+      if(result?.ok)identifyPreview(item,result);
+      else await offerSite(item.url,el('mediaRow'));
+      run.done++;
+      notice();
+    }
+  }
+  await Promise.all([next(),next()]);
+  if(probing===run){
+    probing=null;
+    notice();
+    toast('已检查 '+run.done+' 项，识别到 '+state.raw.filter(i=>i.kind==='animation').length+' 个动图');
+  }
+}
+
+let refreshTypes=false;
+function identifyPreview(item,result){
+  if(item.checkedType||item.workId||item.original||isMovie(item)||!['image','animation'].includes(result.kind))return;
+  item.checkedType=true;
+  const before=formatOf(item);
+  const changed=result.kind!==item.kind;
+  item.kind=result.kind;
+  item.ext=result.ext;
+  if(changed||before!==formatOf(item)){
+    const card=Array.from(el('grid').querySelectorAll('.card')).find(c=>c.dataset.url===item.url);
+    if(card){
+      mediaLabel(card,item);
+      card.querySelector('.dim').textContent=dimensionText(item);
+      card.querySelector('.name').textContent=displayName(item);
+    }
+    picker.count(state.raw);
+    if(!picker.includes(item)||!state.view.includes(item)||el('typeSel').value){
+      refreshTypes=true;
+      queueMicrotask(reconcileTypes);
+    }
+    updateCounts();
+  }
+  if(!probing&&picker.selected.length<3)notice();
+}
+function reconcileTypes(){
+  if(!refreshTypes||!el('viewer').hidden)return;
+  refreshTypes=false;
+  const previous=el('grid').scrollTop;
+  applyFilters();
+  render();
+  el('grid').scrollTop=previous;
+}
 
 // 视图偏好单独存放，不覆盖搜索条件或下载设置。
 const narrow=matchMedia('(max-width: 1000px)');
@@ -127,7 +239,7 @@ function updatePath(){
   const node=el('savePath');
   const safety=el('privacyBtn');
   safety.classList.toggle('private',!!state.location?.privateMode);
-  safety.title=state.location?.privateMode?'无痕下载已开启 · 查看隐私设置':'隐私与安全 · 图片默认不带 Cookie';
+  safety.title=state.location?.privateMode?'无痕下载已开启 · 查看隐私设置':'隐私与安全 · 媒体默认不带 Cookie';
   safety.setAttribute('aria-label',safety.title);
   node.hidden=true;
   const place=state.location;
@@ -143,7 +255,7 @@ async function refreshLocation(){
   const [place,settings]=await Promise.all([loadLocation(),loadSettings()]);
   state.location=place;
   state.settings.folderTemplate=settings.folderTemplate;
-  updatePath();
+  updatePath();notice();
 }
 function paintStatus(s,finished){
   const busy=s.pending||s.artist?.reading;
@@ -198,14 +310,14 @@ async function init() {
   el('managerBtn').hidden=manager;
   el('quality').value=state.settings.quality;
   if(params.has('cleared')){
-    if(manager)document.querySelector('h1').textContent='图库';
+    if(manager)document.querySelector('h1').textContent='媒体图库';
     setSiteLabel('使用记录已清理');
     showEmpty('图库已清空','点击重新扫描可再次读取来源页面。');
     updateCounts();
     return;
   }
   if (manager) {
-    document.querySelector('h1').textContent='图库';
+    document.querySelector('h1').textContent='媒体图库';
     const token=params.get('snapshot');
     if (token?.startsWith('view:')) {
       const data=(await chrome.storage.session.get(token))[token];
@@ -213,6 +325,7 @@ async function init() {
       if (data?.tabId===sourceId) {
         state.tab={id:sourceId,url:data.page.url};
         state.selected=new Set(data.selected);
+        picker.restore(data.mediaKinds);
         el('quality').value=data.quality;
         fillFilters(data.filters);
         if(data.page?.workList) {
@@ -261,7 +374,7 @@ async function openManager(auto=false) {
   if (state.page) {
     try {
       await chrome.storage.session.set({[token]:{tabId:id,page:state.page,raw:state.raw,limited:state.limited,
-        selected:[...state.selected],pager:snapshotList(state.pager),workMode:state.workMode,quality:el('quality').value,filters:getFilters()}});
+        selected:[...state.selected],mediaKinds:picker.selected,pager:snapshotList(state.pager),workMode:state.workMode,quality:el('quality').value,filters:getFilters()}});
       url.searchParams.set('snapshot',token);
     } catch { /* 快照过大时在新标签页重新读取源标签 */ }
   }
@@ -274,7 +387,7 @@ async function taskAction(type,id) {
     const result=await chrome.runtime.sendMessage({type,id});
     if (!result?.ok) throw new Error(result?.error || '操作失败');
     if(result.choosing)return toast('请在新标签页确认本批保存位置');
-    if(type==='retry') toast('已重新排队 '+result.count+' 张','ok');
+    if(type==='retry') toast('已重新排队 '+result.count+' 项','ok');
     if(type==='cancel') toast('已取消 '+result.count+' 个等待任务','ok');
     pollStatus();
   } catch(e) { toast(e.message,'error'); }
@@ -287,14 +400,15 @@ function chooseTab(view){
 function showWorkControls(active) {
   document.body.classList.toggle('work-mode',active);
   el('imageFilters').hidden=active;
+  el('mediaRow').hidden=active||!state.page||!!state.page.artwork;
   el('workTools').hidden=!active;
   el('workPager').hidden=!active||!state.pager;
   if(active)paintPager();
-  el('search').placeholder=active?'搜索标题、作者、作品编号':'搜索文件名、域名或网址';
+  el('search').placeholder=active?'搜索标题、作者、作品编号':'搜索名称或网址';
   updateFit();updatePath();
-  el('copyBtn').title=active?'复制所选作品链接':'复制所选图片链接';
+  el('copyBtn').title=active?'复制所选作品链接':'复制所选媒体链接';
   el('quality').querySelector('option[value=hd]').textContent=active?'整部原图':'优先高清';
-  document.querySelector('h1').textContent=active?'作品集':manager?'图库':'图片下载';
+  document.querySelector('h1').textContent=active?'作品集':manager?'媒体图库':'媒体下载';
   el('scrollBtn').title=active?'滚动当前页面，补充已加载作品':'滚动扫描';
 }
 function workHeading(){
@@ -446,7 +560,7 @@ function bindEvents() {
   el('cancelBtn').onclick=()=>taskAction(state.artistReading?'stop-author':'cancel');
   el('copyBtn').onclick=async()=>{
     const urls=(workMode()?state.raw:state.view).filter(i=>state.selected.has(i.url)).map(i=>i.url);
-    if (!urls.length) return toast('请先勾选图片');
+    if (!urls.length) return toast('请先勾选媒体');
     try { await navigator.clipboard.writeText(urls.join('\n')); toast('已复制 '+urls.length+' 个链接','ok'); }
     catch {toast('请允许剪贴板访问后再试','error');}
   };
@@ -526,6 +640,9 @@ function isRestrictedUrl(url) {
 async function rescan(withScroll) {
   if (state.busy || state.pager?.control) return;
   state.busy = true;
+  probing=null;
+  refreshTypes=false;
+  message('');
   if(state.pager)await state.pager.saving.catch(()=>{});
   setBusy(true);
   setSiteLabel('正在扫描页面…');
@@ -554,11 +671,13 @@ async function rescan(withScroll) {
 
     const listPage=opts.quality==='hd' && /^https:\/\/www\.pixiv\.net\/(?:[a-z-]+\/)?(?:tags\/|users\/\d+|search\.php)/i.test(tab.url);
     const onlyWork=opts.quality==='hd' && /^https:\/\/www\.pixiv\.net\/(?:[a-z-]+\/)?artworks\/\d+/i.test(tab.url);
+    const onX=xPage(tab.url);
+    const scrolling=onX&&opts.autoScroll ? readX(tab.id,tab.url,opts.scrollDelay).catch(()=>[]) : null;
     let frames = null;
     try {
       // 连 iframe 一起扫；个别子框架无权限时 Chrome 会跳过
       frames = await chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: !onlyWork && !listPage },
+        target: { tabId: tab.id, allFrames: !onX && !onlyWork && !listPage },
         func: scanPage,
         args: [opts],
       });
@@ -570,6 +689,13 @@ async function rescan(withScroll) {
       });
     }
 
+    const main=frames.find(f=>f.frameId===0)?.result;
+    if(main?.page && xPage(main.page.url)){
+      if(!onX&&tab.url)throw Error('来源页面已切换，请重新扫描');
+      const more=scrolling&&main.page.url===tab.url?await scrolling:await readX(tab.id,main.page.url).catch(()=>[]);
+      mergeX(main,more,opts.quality);
+      frames=[{frameId:0,result:main}];
+    }
     const work=frames.find(f=>f.frameId===0 && (f.result?.page?.artwork || f.result?.page?.workList));
     if (onlyWork && !work) throw new Error('作品页已切换，请重新扫描');
     await consume(work ? [work] : frames);
@@ -647,6 +773,17 @@ async function consume(frames) {
   showWorkControls(workMode());
   chooseTab(state.workMode);
 
+  if(!page.workList&&!page.artwork){
+    for(const item of merged.values())detect(item);
+    if(xPage(page.url)&&!page.problem&&(merged.size||page.xUnresolved)){
+      const origins=[];
+      if([...merged.values()].some(i=>i.thumb||!isMovie(i)))origins.push('https://pbs.twimg.com/*');
+      if([...merged.values()].some(isMovie))origins.push('https://video.twimg.com/*');
+      const missing=[];
+      for(const origin of origins)if(!await chrome.permissions.contains({origins:[origin]}))missing.push(origin);
+      page.xMissing=missing;
+    }
+  }else picker.restore();
   const maximum=state.settings.maxItems;
   state.raw=state.pager?[...merged.values()]:Array.from(merged.values()).slice(0,maximum);
   state.limited=limited || (!state.pager && merged.size>maximum);
@@ -659,6 +796,7 @@ async function consume(frames) {
   applyFilters();
   render();
 
+  notice();
   const host = hostLabel(page.url);
   const title = (page.title || '').slice(0, 60);
   if(page.workList) {
@@ -690,14 +828,15 @@ function applyFilters() {
 
   const view = state.raw.filter((item) => {
     if(item.workId)return workMatches(item,keyword);
+    if(!item.original&&!picker.includes(item))return false;
     if (minW > 0 && item.width > 0 && item.width < minW) return false;
     if (minH > 0 && item.height > 0 && item.height < minH) return false;
 
     if (type) {
-      const ext = extFromUrl(item.url);
+      const ext = formatOf(item);
 
       if (type==='unknown') { if (ext) return false; }
-      else if (type==='other') { if (!ext || ['jpg','png','gif','webp','svg','avif'].includes(ext)) return false; }
+      else if (type==='other') { if (!ext || ['jpg','png','gif','webp','svg','avif','mp4','mov','webm'].includes(ext)) return false; }
       else if (ext!==type) return false;
     }
 
@@ -717,6 +856,7 @@ function applyFilters() {
 }
 
 function render() {
+  if(!el('mediaRow').hidden)picker.count(state.raw);
   const grid = el('grid');
   thumbObserver.disconnect();
   grid.textContent = '';
@@ -724,15 +864,15 @@ function render() {
   if (state.view.length === 0) {
     grid.hidden = true;
     if (state.page?.problem) {
-      showEmpty(workMode()?'未找到作品':'未能取得作品原图',state.page.problem);
+      showEmpty(workMode()?'未找到作品':state.page?.artwork?'未能取得作品原图':'无法读取媒体',state.page.problem);
     } else if (state.raw.length === 0) {
       showEmpty(
-        '没有找到图片',
+        '没有找到可下载的媒体',
         '试试工具栏上的「滚动扫描」，或等网页加载完成后重新扫描。'
       );
     } else {
       if(workMode()) showEmpty('暂无匹配作品','试试切回「全部作品」，或清空关键词。');
-      else showEmpty('没有符合筛选条件的图片', '试试放宽「最小尺寸 / 类型 / 关键字」这些筛选条件。');
+      else showEmpty('没有符合筛选条件的媒体', '点击「全部」查看其他类别，或调整尺寸、格式和关键词。');
     }
     updateCounts();
     return;
@@ -753,7 +893,7 @@ function appendChunk(offset) {
   if (state.view.length>shownCount) {
     const more=document.createElement('button');
     more.className='mini more-note';
-    more.textContent='加载更多 · 已显示 '+shownCount+' / '+state.view.length+(workMode()?' 部':' 张');
+    more.textContent='加载更多 · 已显示 '+shownCount+' / '+state.view.length+(workMode()?' 部':' 项');
     more.onclick=()=>{
       more.remove();
       const previous=shownCount;
@@ -774,6 +914,7 @@ const thumbObserver=new IntersectionObserver(entries=>{
 },{root:el('grid'),rootMargin:'180px'});
 
 async function offerSite(raw,img){
+  if(state.page?.xMissing?.length)return;
   const origin=optionalOrigin(raw);
   if(!origin||!img.isConnected)return;
   const granted=await chrome.permissions.contains({origins:[pattern(origin)]}).catch(()=>true);
@@ -790,8 +931,8 @@ el('grantSource').onclick=async()=>{
       el('siteGrant').hidden=true;
       el('siteOptions').replaceChildren();
       render();
-      toast('已授权该图源，图片仍默认不带 Cookie','ok');
-    }else toast('未授权，其他图源不受影响');
+      toast('已授权该来源，仍默认不带 Cookie','ok');
+    }else toast('未授权，其他来源不受影响');
   }catch{toast('授权未完成，可在设置的隐私与安全中添加网站','error');}
 };
 async function retryPreview(img,item,url=item.url,request=img.dataset.request) {
@@ -801,6 +942,7 @@ async function retryPreview(img,item,url=item.url,request=img.dataset.request) {
     if (!res?.ok){await offerSite(url,img);return false;}
     try {
       if (!img.isConnected || img.dataset.item!==item.url || img.dataset.request!==request) return false;
+      if(url===item.url)identifyPreview(item,res);
       img.src=res.url;
       await img.decode();
       return img.naturalWidth>0 && img.dataset.request===request;
@@ -866,6 +1008,7 @@ function buildCard(item) {
   const card = document.createElement('div');
   card.className = 'card' + (state.selected.has(item.url) ? ' selected' : '');
   card.dataset.url = item.url;
+  card.dataset.kind=item.kind||'image';
   if(item.width>0 && item.height>0)card.dataset.ratio=String(item.height/item.width);
   card.title = '点击圆圈或名称勾选，按住 Shift 连选';
 
@@ -883,7 +1026,14 @@ function buildCard(item) {
   img.alt = '';
   img.dataset.item=item.url;
   img.referrerPolicy='no-referrer';
-  if (item.original || item.workId) {
+  if(isMovie(item)){
+    thumb.classList.add('playable');
+    if(item.thumb){
+      img.loadThumbnail=async()=>{if(!await retryPreview(img,item,item.thumb))img.remove();};
+      thumbObserver.observe(img);
+    }
+    if(!xPage(state.page.url))queueMicrotask(()=>offerSite(item.url,thumb));
+  } else if (item.original || item.workId) {
     img.loading='eager';
     img.loadThumbnail=()=>pixivThumbnail(img,item,thumb);
     thumbObserver.observe(img);
@@ -900,7 +1050,7 @@ function buildCard(item) {
       thumbObserver.observe(img);
     }
   }
-  thumb.appendChild(img);
+  if(!isMovie(item)||item.thumb)thumb.appendChild(img);
   if(item.workId){
     card.dataset.work=item.workId;
     if(item.listPage)card.dataset.listPage=String(item.listPage);
@@ -917,7 +1067,7 @@ function buildCard(item) {
   zoom.className = 'zoom-btn';
   zoom.dataset.icon='expand';
   zoom.setAttribute('aria-label','预览 '+displayName(item));
-  zoom.title = '预览大图';
+  zoom.title = isMovie(item)?'播放预览':'预览大图';
   zoom.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -936,7 +1086,7 @@ function buildCard(item) {
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'open-link';
-  open.hidden=!allowed(item) || !!item.original || !!item.workId;
+  open.hidden=!allowed(item) || !!item.original || !!item.workId || item.kind==='video'||item.kind==='animation';
   open.dataset.icon='external';
   open.setAttribute('aria-label','在新标签页中打开原图');
   open.title = '在新标签页打开原图';
@@ -963,6 +1113,7 @@ function buildCard(item) {
   meta.appendChild(dimEl);
 
   card.appendChild(thumb);
+  mediaLabel(card,item);
   card.appendChild(pick);
   card.appendChild(open);
   card.appendChild(meta);
@@ -978,14 +1129,14 @@ function buildCard(item) {
 
 function displayName(item) {
   if(item.workId)return item.name;
-  const ext = extFromUrl(item.url);
+  const ext = formatOf(item);
   const base = item.name ? item.name : basenameFromUrl(item.url);
-  return ext ? `${base.replace(/\.(jpg|jpeg|gif|png|webp|svg|ico|bmp|avif|tiff?)$/i,'')}.${ext}` : base;
+  return ext ? `${base.replace(/\.(jpg|jpeg|gif|apng|png|webp|svg|ico|bmp|avif|tiff?|mp4|m4v|mov|webm)$/i,'')}.${ext}` : base;
 }
 
 function dimensionText(item) {
   if(item.workId) return [item.userName, '#'+item.workId].filter(Boolean).join(' · ');
-  const ext = extFromUrl(item.url).toUpperCase() || '未知';
+  const ext = formatOf(item).toUpperCase() || '未知';
   const size = item.width > 0 && item.height > 0 ? `${item.width}×${item.height}` : '尺寸未知';
   if (item.original) return 'P'+item.number+' · '+size+' · 原图';
   const extra = !allowed(item) ? ' · 仅预览' : item.hd ? ' · 高清候选' : item.from === 'bg' ? ' · 背景图' : '';
@@ -1016,7 +1167,7 @@ function scheduleStack(){
         if(images.length===(manager?5:3))break;
       }
     }
-    el('contactSize').textContent=state.selected.size+(workMode()?' 部':' 张');
+    el('contactSize').textContent=state.selected.size+(workMode()?' 部':' 项');
     if(images.length===stackImages.length && images.every((img,i)=>img===stackImages[i]))return;
     stackImages=images;
     el('stack').replaceChildren(...images.slice(0,3).map(img=>thumbCanvas(img)).filter(Boolean));
@@ -1044,6 +1195,7 @@ function updateCounts() {
   el('filterBtn').classList.toggle('active',!!filters);
   el('resetFilters').disabled=!filters;
   const selected = state.selected.size;
+  el('downloadBtn').dataset.count=selected&&!state.submitting?String(selected):'';
   el('invert').disabled=!state.view.length;
   el('clearSel').disabled=!selected;
   el('selectAll').disabled=!state.view.length;
@@ -1055,6 +1207,7 @@ function updateCounts() {
     el('selectAll').title='选择当前列表中的 '+state.view.length+' 部作品';
     el('copyBtn').disabled=!selected;
     el('summary').textContent='已选 '+selected+' 部'+(selected?' · 约 '+pages+' 页':'')+(state.limited?' · 已达上限':'');
+    el('summary').title=el('summary').textContent;
     if(!state.submitting)el('downloadBtn').textContent='下载全部原图';
     el('downloadBtn').disabled=!selected || !!state.submitting;
     return;
@@ -1062,14 +1215,26 @@ function updateCounts() {
   const view = state.view.length;
   const total = state.raw.length;
 
-  el('count').textContent = view === total ? `${total} 张图片` : `${view} / ${total} 张`;
+  el('count').textContent = view === total ? `${total} 项` : `${view} / ${total} 项`;
 
   const selectable=state.view.filter(allowed).length;
-  el('selectAll').title='选择当前列表中的 '+selectable+' 张可下载图片';
+  const chosen=state.view.filter(i=>state.selected.has(i.url));
+  const detail=brief(chosen);
+  el('selectAll').title='选择当前列表中的 '+selectable+' 项可下载媒体';
   el('copyBtn').disabled=selected===0;
-  const bits = [`已选 ${selected} 张`];
+  const bits = ['已选 '+selected+(state.page?.artwork?' 张':' 项')];
   if (state.limited) bits.push('部分结果受限');
-  el('summary').textContent = bits.join(' · ');
+  if(detail&&!state.page?.artwork)bits.push(detail);
+  el('summary').title=bits.join(' · ');
+  // 主次分明地显示勾选数与构成，在窄弹窗里为保存位置留出一行。
+  const primary=document.createElement('strong');
+  primary.textContent=bits.shift();
+  el('summary').replaceChildren(primary);
+  if(bits.length){
+    const detailText=document.createElement('span');
+    detailText.textContent=' · '+bits.join(' · ');
+    el('summary').append(detailText);
+  }
 
   const btn = el('downloadBtn');
   if(!state.submitting)btn.textContent='下载选中';
@@ -1180,6 +1345,7 @@ function openViewer(url) {
 }
 
 function closeViewer() {
+  stopVideo();
   viewerState.index = -1;
   viewerState.parts=[];
   el('viewer').hidden = true;
@@ -1199,6 +1365,7 @@ function closeViewer() {
   img.removeAttribute('src');
   img.hidden = false;
   el('viewerFallback').hidden = true;
+  if(refreshTypes)queueMicrotask(reconcileTypes);
   if(workMode() && state.workMode==='picked' && state.view.some(item=>!state.selected.has(item.url))){
     applyFilters();render();
   }
@@ -1242,7 +1409,7 @@ function paintStrip(){
     const b=document.createElement('button');
     b.type='button';
     b.title=displayName(item);
-    b.setAttribute('aria-label','第 '+(i+1)+' 张 · '+b.title);
+    b.setAttribute('aria-label','第 '+(i+1)+' 项 · '+b.title);
     if(i===current)b.setAttribute('aria-current','true');
     const img=cards[i]?.querySelector('.thumb img');
     const sample=img?.dataset.item===item.url?thumbCanvas(img):null;
@@ -1255,6 +1422,7 @@ function paintStrip(){
 }
 
 function paintViewer() {
+  stopVideo();
   const item = viewerItem();
   if (!item) {
     closeViewer();
@@ -1274,15 +1442,32 @@ function paintViewer() {
   img.dataset.request=crypto.randomUUID();
   el('viewerCanvas').classList.remove('actual-size');
   el('viewerLoading').hidden=true;
-  el('viewerOpen').textContent=item.original||item.workId?'实际大小':'打开原图';
+  el('viewerOpen').textContent=item.original||item.workId?'实际大小':isMovie(item)?'打开原片':'打开原图';
+  el('viewerLoading').textContent=isMovie(item)?'正在载入视频…':'正在加载原图…';
+  fallback.querySelector('span').textContent='请检查网络和作品访问权限。';
   img.hidden=!!(item.original||item.workId);
   el('parts').hidden=!item.workId;
-  el('viewerDownload').textContent=item.workId?'下载整部':'下载这张';
-  el('viewerPrev').title=item.workId?'上一部作品':'上一张';
-  el('viewerNext').title=item.workId?'下一部作品':'下一张';
+  el('viewerDownload').textContent=item.workId?'下载整部':item.kind==='video'?'下载视频':item.kind==='animation'?'下载动图':'下载这张';
+  el('viewerPrev').title=item.workId?'上一部作品':'上一项';
+  el('viewerNext').title=item.workId?'下一部作品':'下一项';
   document.querySelector('.viewer-tip').textContent=item.workId?'← → 切换作品　↑ ↓ 翻页　空格勾选整部':'← → 翻页　空格 选中／取消　Esc 关闭';
   fallback.hidden=true;
-  if(item.workId){
+  if(isMovie(item)){
+    img.hidden=true;
+    el('viewerLoading').hidden=false;
+    showVideo(item,state.page.url,{
+      ready(){
+        el('viewerLoading').hidden=true;
+        paintViewerInfo(item);
+      },
+      failed(message){
+        el('viewerLoading').hidden=true;
+        fallback.hidden=false;
+        fallback.querySelector('span').textContent=message;
+        offerSite(item.url,img);
+      },
+    });
+  }else if(item.workId){
     viewWork(item,img.dataset.request);
   } else if(item.original) {
     pixivLarge(img,item,img.dataset.request);
@@ -1324,18 +1509,18 @@ function paintViewerInfo(item) {
       : item.width > 0 && item.height > 0
         ? `${item.width}×${item.height}`
         : '尺寸未知';
-  const ext = extFromUrl(item.url).toUpperCase() || '未知';
+  const ext = formatOf(item).toUpperCase() || '未知';
   const bg = item.from === 'bg' ? ' · CSS 背景图' : '';
   const isData = String(item.url).startsWith('data:');
   const inline = isData ? ' · 内联图片' : '';
-  el('viewerMeta').textContent = `${size} · ${ext}${bg}${inline}`;
+  el('viewerMeta').textContent = [kindName[item.kind],size,ext+bg+inline].filter(Boolean).join(' · ');
 
   const dl = el('viewerDownload');
   dl.disabled = el('viewerPick').disabled = el('viewerOpen').disabled = isData;
   el('viewerOpen').dataset.icon=(item.workId||item.original)?'expand':'external';
   if (item.original || item.workId) el('viewerOpen').disabled=true;
   if(item.workId){el('viewerMeta').textContent='正在读取作品页数';dl.title='下载此作品的所有静态原图';return;}
-  dl.title = isData ? '内联图仅预览' : '只下载这一张';
+  dl.title = isData ? '内联图仅预览' : '只下载当前项';
 }
 
 function paintViewerPick() {
@@ -1348,13 +1533,14 @@ function paintViewerPick() {
   }
   const on = state.selected.has(item.url);
   btn.setAttribute('aria-pressed',String(on));
-  btn.textContent = on ? '已选中' : item.workId?'选中整部':'选中这张';
+  btn.textContent = on ? '已选中' : item.workId?'选中整部':isMovie(item)?'选中此项':'选中这张';
   btn.classList.toggle('on', on);
 }
 
 function onViewerKey(event) {
   if (el('viewer').hidden) return;
   const key = event.key;
+  if(event.target===el('viewerVideo')&&key!=='Escape')return;
   if (viewerItem()?.workId && (key==='ArrowDown'||key==='ArrowUp')) {
     event.preventDefault();
     movePart(key==='ArrowDown'?1:-1);
@@ -1386,16 +1572,19 @@ async function downloadSelected() {
 async function downloadItems(chosen) {
   if (!chosen || chosen.length === 0) return;
 
+  if(chosen.some(i=>!i.workId&&!i.original&&!picker.includes(i)))return toast('媒体分类已更新，请重新核对勾选。');
   const btn = el('downloadBtn');
   const label = btn.textContent;
   if(state.submitting) return;
   state.submitting=true;
   btn.disabled = true;
+  btn.dataset.count='';
   btn.textContent = '正在加入队列…';
 
   try {
     const items = chosen.map((item) => ({
       workId:item.workId,owner:item.owner,userName:item.userName,
+      kind:item.kind||'image',motionVideo:!!item.motionVideo,
       url: item.url,
       name: item.name || basenameFromUrl(item.url),
       alternatives:item.alternatives,
@@ -1403,7 +1592,7 @@ async function downloadItems(chosen) {
     }));
     const pageUrl = (state.page && state.page.url) || (state.tab && state.tab.url) || '';
     const resp = await chrome.runtime.sendMessage({
-      type: 'enqueue',tabId:state.tab.id,
+      type: 'enqueue',tabId:state.tab.id,mediaKinds:picker.selected,
       items,
       site: siteFromUrl(state.page && state.page.url ? state.page.url : pageUrl),
       pageUrl,
@@ -1418,12 +1607,12 @@ async function downloadItems(chosen) {
       toast(
         resp.skipped
           ? '内联图仅供预览'
-          : '没有可下载的图片（浏览器拒绝了这些链接）',
+          : '没有可下载的媒体（浏览器拒绝了这些链接）',
         'error'
       );
     } else {
       const extra = resp.skipped ? `（${resp.skipped} 张内联图片已跳过）` : '';
-      toast(`已加入队列 ${resp.queued} 张 → ${[resp.location,resp.folder].filter(Boolean).join('/')}${extra}`, 'ok', 5000);
+      toast(`已加入队列 ${resp.queued} 项 → ${[resp.location,resp.folder].filter(Boolean).join('/')}${extra}`, 'ok', 5000);
     }
   } catch (err) {
     toast('加入队列失败：' + String((err && err.message) || err), 'error', 5000);
@@ -1492,7 +1681,7 @@ async function pollStatus() {
     el('percent').textContent=s.total?Math.floor(100*count/s.total)+'%':'';
     if(state.artistReading&&!s.total)el('progressText').textContent='准备下载…';
     if(s.unresolved) {
-      el('progressText').textContent='已保存 '+s.done+' 张';
+      el('progressText').textContent='已保存 '+s.done+' 项';
       el('percent').textContent='待展开 '+s.unresolved+' 部';
     }
     el('progress').max=s.total||1;
@@ -1502,7 +1691,7 @@ async function pollStatus() {
     el('clearJobs').disabled=!!s.pending || state.artistReading || !(s.total||s.artist);
     el('statusNote').textContent=s.warning || (s.artist?.reading?s.artist.message:s.pending?'剩余 '+s.pending+' 项，关闭图库后会继续下载。':
       s.failed?'有 '+s.failed+' 项未完成，可在下方查看原因并重试。':
-      s.total?'已保存 '+s.done+' 张图片。'+(s.fallback?'有 '+s.fallback+' 张使用了备用地址。':''):'勾选后，点底部按钮下载。');
+      s.total?'已保存 '+s.done+' 项。'+(s.fallback?'有 '+s.fallback+' 项使用了备用地址。':''):'勾选媒体后，点击底部的下载按钮。');
     if(s.unresolved||s.artist?.reading)el('progress').removeAttribute('value');
     el('liveList').replaceChildren(...s.running.map(t=>taskRow(t.name,t.state==='saving'?'正在保存':'正在获取 · 第 '+(t.attempt||1)+' 次')));
     el('failureHeading').hidden=!s.failed||s.privateDone;
@@ -1518,7 +1707,7 @@ function openOriginal(url) {
   if(state.location?.privateMode)return toast('无痕下载中请使用扩展内预览');
   if(!confirm('即将在普通标签页打开原链接，浏览器可能使用目标网站的登录状态。继续吗？'))return;
   chrome.tabs.create({ url }).catch(() => {
-    toast('无法打开该图片', 'error');
+    toast('无法打开该媒体', 'error');
   });
 }
 
