@@ -2,13 +2,19 @@
 
 适用于 Microsoft Edge 和 Chrome 的图片下载扩展。可以先在图库中预览、筛选，再把选中的图片保存到指定文件夹。支持在 Pixiv 搜索结果和画师主页跨页挑选作品，下载每一页可访问的高清静态原图。
 
-**[下载 v1.5.1 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.5.1/image-batch-downloader-1.5.1.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.5.1) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.1/README.md)
+**[下载 v1.5.2 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.5.2/image-batch-downloader-1.5.2.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.5.2) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.2/README.md)
 
-## v1.5.1 隐私与安全增强版
+## v1.5.2 图库与界面更新
+
+- **网格与瀑布流**　点击图片数量栏右侧的布局按钮，即可在等高网格与按缩略图比例排列的瀑布流之间切换。切换布局会保留勾选和下载顺序。
+- **专注浏览**　在独立图库按 `F` 收起筛选区和任务栏，按 `Esc` 返回，按 `/` 搜索。
+- **已选预览**　任务栏最多显示 5 张已载入的已选图片，点击缩略图可查看大图。底部下载栏独立占位，方便核对最后一行图片。
+
+## 隐私与安全
 
 扩展内的图片预览和下载默认不带 Cookie。Pixiv 官方作品和列表接口按需使用本站登录状态。普通图站按需授权，不需要提供账号密码或复制 Cookie。
 
-在「设置 → 隐私与安全」可开启无痕下载。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.1/PRIVACY.md)
+点击顶栏盾牌可打开隐私设置。开启无痕下载并保存后，盾牌会变成绿色。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.2/PRIVACY.md)
 
 ## 安装
 
@@ -42,4 +48,4 @@
 
 扫描和队列管理在本地完成，预览和下载会请求相应的网站与图片服务器。扩展不提供外部上传或统计服务。
 
-本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.1/LICENSE)。
+本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.5.2/LICENSE)。

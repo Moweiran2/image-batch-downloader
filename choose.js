@@ -10,6 +10,7 @@ function note(message,bad=false){
   node.textContent=message;
 }
 function done(title,desc){
+  document.querySelector('main').classList.toggle('finished',title==='已提交下载');
   el('heading').textContent=title;
   el('details').textContent=desc;
   for(const key of ['card','cancel','feedback','explain'])el(key).hidden=true;
@@ -26,6 +27,7 @@ async function boot(){
   if(!job)return done('本批次已结束','如需再次下载，请回到图库或网页选择图片。');
   hint=await readEntry('hint:'+id);
   const {reason,msg,target}=job;
+  document.querySelector('main').classList.toggle('private',!!target.privateMode);
   const works=msg.items?.some(w=>w.workId);
   const all=msg.type==='download-author';
   const count=all?'这位画师的全部可访问静态作品':msg.items?.length+(works?' 部作品，包含所有静态原图':' 张图片');

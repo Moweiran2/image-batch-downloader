@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "批量图片下载器",
   "short_name": "批量下图",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "按站点授权、默认无 Cookie 图片请求、无痕下载、自选目录。支持 Pixiv 跨页勾选、画师作品归档及多页高清原图。",
   "minimum_chrome_version": "116",
   "permissions": [

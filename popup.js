@@ -1,3 +1,4 @@
+import {initGalleryLayout} from './layout.js';
 import {optionalOrigin,pattern} from './network.js';
 import {loadLocation,locationLabel} from './directory.js';
 import {openList,snapshotList,savedItems,saveItems,listenSelection,description,advance} from './pager.js';
@@ -58,17 +59,11 @@ async function initLayout(){
     showInfo(on);
     keepLayout({info:on});
   };
-  // 让末行始终能滚动到悬浮栏上方，包括出现重试或取消操作时。
-  const dock=document.querySelector('.dock');
-  const bottom=new ResizeObserver(()=>{
-    document.querySelector('.collection').style.setProperty('--dock-height',dock.offsetHeight+'px');
-  });
-  bottom.observe(dock);
   el('grid').addEventListener('load',event=>{
     if(state.selected.has(event.target.dataset?.item))scheduleStack();
   },true);
   const slider=el('sizeSlider');
-  slider.value=String(galleryLayout.tile||176);
+  slider.value=String(galleryLayout.tile||192);
   function updateSize(){
     const size=Number(slider.value);
     document.querySelector('.app').style.setProperty('--tile',size+'px');
@@ -91,7 +86,8 @@ async function initLayout(){
     el('sortSel').value='page';
     onFilterInput();
   };
-  const refreshPanel=()=>togglePanel(manager && !narrow.matches && galleryLayout.tasks!==false);
+  const refreshPanel=()=>togglePanel(manager && !narrow.matches && galleryLayout.tasks!==false && !document.documentElement.classList.contains('focused'));
+  initGalleryLayout({manager,layout:galleryLayout,save:keepLayout,refreshPanel});
   el('taskToggle').onclick=()=>{
     const open=el('tasks').hidden;
     if(!narrow.matches)keepLayout({tasks:open});
@@ -129,6 +125,10 @@ function updateFit(){
 }
 function updatePath(){
   const node=el('savePath');
+  const safety=el('privacyBtn');
+  safety.classList.toggle('private',!!state.location?.privateMode);
+  safety.title=state.location?.privateMode?'无痕下载已开启 · 查看隐私设置':'隐私与安全 · 图片默认不带 Cookie';
+  safety.setAttribute('aria-label',safety.title);
   node.hidden=true;
   const place=state.location;
   if(!place||!state.page?.url)return;
@@ -436,6 +436,7 @@ function bindEvents() {
   el('partNext').onclick=()=>movePart(1);
   el('rescanBtn').addEventListener('click', () => rescan(false));
   el('scrollBtn').addEventListener('click', () => rescan(true));
+  el('privacyBtn').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('options.html#privacy')});
   el('optionsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
   el('managerBtn').onclick=openManager;
@@ -865,6 +866,7 @@ function buildCard(item) {
   const card = document.createElement('div');
   card.className = 'card' + (state.selected.has(item.url) ? ' selected' : '');
   card.dataset.url = item.url;
+  if(item.width>0 && item.height>0)card.dataset.ratio=String(item.height/item.width);
   card.title = '点击圆圈或名称勾选，按住 Shift 连选';
 
   const thumb = document.createElement('div');
@@ -913,7 +915,7 @@ function buildCard(item) {
   const zoom = document.createElement('button');
   zoom.type = 'button';
   zoom.className = 'zoom-btn';
-  zoom.dataset.icon='search';
+  zoom.dataset.icon='expand';
   zoom.setAttribute('aria-label','预览 '+displayName(item));
   zoom.title = '预览大图';
   zoom.addEventListener('click', (event) => {
@@ -990,7 +992,17 @@ function dimensionText(item) {
   return `${size} · ${ext}${extra}`;
 }
 
-// 从已经解码的缩略图绘制最多三张叠片。只绘制，不读取像素，也不再次请求图片。
+// 共用已解码的缩略图绘制叠片和预览条，不发起新的网络请求。
+function thumbCanvas(img,size=100){
+  if(!img?.complete||!img.naturalWidth||!img.naturalHeight)return null;
+  const tile=document.createElement('canvas');
+  tile.width=tile.height=size;
+  const side=Math.min(img.naturalWidth,img.naturalHeight);
+  try{
+    tile.getContext('2d').drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,size,size);
+    return tile;
+  }catch{return null;}
+}
 let stackFrame=0,stackImages=[];
 function scheduleStack(){
   if(stackFrame)return;
@@ -1000,25 +1012,29 @@ function scheduleStack(){
     if(state.selected.size){
       for(const card of el('grid').querySelectorAll('.selected')){
         const img=card.querySelector('.thumb img');
-        if(img?.complete && img.naturalWidth>0 && img.naturalHeight>0)images.push(img);
-        if(images.length===3)break;
+        if(img?.complete && img.naturalWidth && img.naturalHeight)images.push(img);
+        if(images.length===(manager?5:3))break;
       }
     }
+    el('contactSize').textContent=state.selected.size+(workMode()?' 部':' 张');
     if(images.length===stackImages.length && images.every((img,i)=>img===stackImages[i]))return;
     stackImages=images;
-    const stack=el('stack');
-    stack.replaceChildren();
+    el('stack').replaceChildren(...images.slice(0,3).map(img=>thumbCanvas(img)).filter(Boolean));
+    if(!manager)return;
+    const strip=el('contactStrip');
+    strip.replaceChildren();
     for(const img of images){
-      const tile=document.createElement('canvas');
-      tile.width=tile.height=88;
-      const side=Math.min(img.naturalWidth,img.naturalHeight);
-      const context=tile.getContext('2d');
-      if(!context)continue;
-      try{
-        context.drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,88,88);
-        stack.appendChild(tile);
-      }catch{/* 某些格式没有可用的绘制帧，保留默认图标。 */}
+      const tile=thumbCanvas(img,144);
+      if(!tile)continue;
+      const button=document.createElement('button');
+      button.type='button';
+      button.title=img.closest('.thumb').title;
+      button.setAttribute('aria-label',button.title);
+      button.onclick=()=>openViewer(img.dataset.item);
+      button.appendChild(tile);
+      strip.appendChild(button);
     }
+    el('contact').hidden=!strip.childElementCount;
   });
 }
 
@@ -1229,15 +1245,8 @@ function paintStrip(){
     b.setAttribute('aria-label','第 '+(i+1)+' 张 · '+b.title);
     if(i===current)b.setAttribute('aria-current','true');
     const img=cards[i]?.querySelector('.thumb img');
-    if(img?.dataset.item===item.url && img.complete && img.naturalWidth && img.naturalHeight){
-      const canvas=document.createElement('canvas');
-      canvas.width=canvas.height=94;
-      const s=Math.min(img.naturalWidth,img.naturalHeight);
-      try{
-        canvas.getContext('2d').drawImage(img,(img.naturalWidth-s)/2,(img.naturalHeight-s)/2,s,s,0,0,94,94);
-        b.appendChild(canvas);
-      }catch{/* 尚未解码的图片使用序号。 */}
-    }
+    const sample=img?.dataset.item===item.url?thumbCanvas(img):null;
+    if(sample)b.appendChild(sample);
     if(!b.childNodes.length)b.textContent=String(i+1);
     b.onclick=()=>{if(i!==current)stepViewer(i-viewerState.index);};
     strip.appendChild(b);

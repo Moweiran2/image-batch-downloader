@@ -17,13 +17,15 @@
       <p id="siteLabel" class="sub">正在读取当前页面…</p>
     </div>
     <div class="head-actions">
-      <button id="managerBtn" class="mini" data-icon="external" title="在新标签页展开图库">图库</button>
+      <button id="managerBtn" class="mini" data-icon="gallery" title="在新标签页展开图库">图库</button>
       <div class="action-pair">
       <button id="scrollBtn" data-icon="scan" aria-label="滚动扫描" title="滚动加载长页并重新扫描"><span>滚动扫描</span></button>
       <button id="rescanBtn" data-icon="refresh" aria-label="重新扫描" title="重新扫描当前页面"><span>重新扫描</span></button>
       </div>
+      <button id="focusBtn" class="icon-btn" data-icon="focus" type="button" aria-label="专注浏览" aria-pressed="false" aria-keyshortcuts="F" title="专注浏览（F）"></button>
       <button id="taskToggle" data-icon="panel" aria-controls="tasks" aria-expanded="true" title="显示或收起下载任务" aria-label="下载任务"><span>任务栏</span><b id="taskBadge" hidden></b></button>
       <div class="action-pair">
+      <button id="privacyBtn" class="icon-btn" type="button" data-icon="shield" aria-label="隐私与安全" title="隐私与安全"></button>
       <button id="themeBtn" class="icon-btn" data-icon="moon" title="切换主题" aria-label="切换主题"></button>
       <button id="optionsBtn" class="icon-btn" title="设置" aria-label="设置" data-icon="gear"></button>
       </div>
@@ -43,7 +45,8 @@
         <div class="search-row">
           <div class="query">
             <label class="search-box" data-icon="search">
-              <input id="search" class="search" type="search" aria-label="搜索当前列表" autocomplete="off" placeholder="搜索文件名、域名或网址">
+              <input id="search" class="search" type="search" aria-label="搜索当前列表" autocomplete="off" placeholder="搜索文件名、域名或网址" aria-keyshortcuts="/">
+              <kbd aria-hidden="true">/</kbd>
             </label>
             <label class="select-field source-field" data-icon="layers"><select id="quality" title="切换后重新扫描" aria-label="图片来源">
         <option value="hd">优先高清</option><option value="current">当前显示图</option><option value="all">各分辨率</option>
@@ -96,17 +99,21 @@
           <button id="invert" data-icon="invert">反选</button>
           <button id="clearSel">清空</button>
           <i class="divider"></i>
-          <button id="copyBtn" data-icon="copy">复制链接</button>
+          <button id="copyBtn" data-icon="copy" title="复制所选链接" aria-label="复制所选链接"><span>复制链接</span></button>
         </div>
         <div class="display-tools">
           <button id="infoBtn" class="icon-btn" data-icon="info" aria-label="常显名称与尺寸" aria-pressed="false" title="显示图片信息"></button>
         <div class="size-tools">
           <i class="divider"></i>
-          <label class="grid-size" data-icon="grid" title="调节缩略图大小">
-            <input type="range" id="sizeSlider" min="128" max="288" step="8" value="176" aria-label="缩略图大小">
+          <label class="grid-size" title="调节缩略图大小">
+            <input type="range" id="sizeSlider" min="128" max="288" step="8" value="192" aria-label="缩略图大小">
           </label>
           <button id="fitBtn" class="icon-btn" data-icon="expand" title="切换缩略图填充方式" aria-label="填满缩略图" aria-pressed="false"></button>
         </div>
+          <div class="layout-switch" role="group" aria-label="浏览布局">
+            <button id="gridBtn" type="button" class="icon-btn" data-icon="grid" title="等高网格" aria-label="等高网格" aria-pressed="true"></button>
+            <button id="masonryBtn" type="button" class="icon-btn" data-icon="masonry" title="原比例瀑布流" aria-label="原比例瀑布流" aria-pressed="false"></button>
+          </div>
         </div>
       </section>
       <main id="grid" aria-label="图片列表" class="grid"></main>
@@ -121,7 +128,7 @@
         <div class="selection">
           <div id="stack" data-icon="layers" aria-hidden="true"></div>
           <div><span id="summary" class="summary" aria-live="polite">已选 0 张</span>
-          <button id="savePath" type="button" aria-label="更改保存位置" hidden></button></div>
+          <button id="savePath" data-icon="folder" type="button" aria-label="更改保存位置" hidden></button></div>
         </div>
         <div class="foot-actions">
           <button id="cancelBtn" class="ghost" hidden>取消队列</button>
@@ -164,8 +171,14 @@
       <div id="failures"></div>
       <details id="workReport" hidden open><summary>按作品查看</summary><div id="workProgress"></div></details>
       <div id="liveList"></div>
+      <section id="contact" aria-label="已选预览" hidden>
+        <div class="task-heading"><h3>已选预览</h3><span id="contactSize"></span></div>
+        <div id="contactStrip"></div>
+      </section>
       <section class="shortcuts">
         <h3 data-icon="key">快捷操作</h3>
+        <div>搜索图片<kbd>/</kbd></div>
+        <div>专注浏览<kbd>F</kbd></div>
         <div>连续选择<span><kbd>Shift</kbd> + 点击</span></div>
         <div>预览时勾选<kbd>空格</kbd></div>
         <div>切换预览<span><kbd>←</kbd> <kbd>→</kbd></span></div>
