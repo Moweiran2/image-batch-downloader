@@ -118,7 +118,7 @@ function notice(){
     return;
   }
   if(page.xUnresolved){
-    const note='有 '+page.xUnresolved+' 条帖子未提供视频直链。请待播放器加载后重新扫描。';
+    const note='有 '+page.xUnresolved+' 条帖子的部分视频或动图尚未识别。请等播放器加载后重新扫描。';
     const id=page.xFallback;
     if(!state.location?.privateMode&&xPage(page.url)&&/^[1-9]\d{0,19}$/.test(id)){
       message(note,'查看公开嵌入页',()=>openOriginal('https://platform.twitter.com/embed/Tweet.html?id='+id));

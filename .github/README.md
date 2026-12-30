@@ -2,9 +2,15 @@
 
 适用于 Microsoft Edge 和 Chrome 的批量媒体下载扩展。预览和筛选图片、视频与动图，按类别选取或混合保存。支持在 Pixiv 搜索结果和画师主页跨页挑选作品，下载每一页可访问的高清静态原图。
 
-**[下载 v1.7.0 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.7.0/image-batch-downloader-1.7.0.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.7.0) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.7.0/README.md)
+**[下载 v1.7.1 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.7.1/image-batch-downloader-1.7.1.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.7.1) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.7.1/README.md)
 
-## v1.7.0 原图保障、增量下载和中断恢复
+## v1.7.1 更新
+
+- 修复 X 主站部分视频在网页可以播放、在扩展里却找不到的问题。现在会从播放器外层查找完整 MP4，优先选择高清规格。
+- 分开匹配同帖的多段视频，避免共用封面时互相覆盖。改进引用帖和滚动后延迟加载的媒体识别。
+- 跳过可识别的私信抽屉和编辑器。X 帖子匹配完成后，图库和队列只保留来源站点根地址与通用页面标题。安装权限保持不变。
+
+## 原图保障、增量下载和中断恢复
 
 - **只保存原图**　在画质菜单中切换到「仅原图」。Pixiv 静态作品逐页核验像素。X 只请求原图规格和网页提供的最高码率完整视频。普通网页只用首选链接，并可在保存前核对最低图片尺寸。无法获得的文件会报告失败。
 - **补下回退项**　使用默认「优先高清」时，打开图库任务栏可查看哪些文件使用了备用链接，单项或批量补下首选文件。已有文件保留。
@@ -22,13 +28,13 @@
 
 打开含公开媒体的帖子或 X 官方嵌入页，等待播放器或图片出现后点击扩展。按需点击「启用 X 媒体」，授权对应的媒体域名。选择「优先高清」时，扩展会优先尝试原图和播放器提供的高码率完整 MP4。X 的循环动图常用 MP4，按动图归类，保留 MP4 文件。
 
-如果页面只提供分片、直播、受保护内容或无法读取的直链，扩展无法保存。官方公开嵌入页已验证。测试网络访问 x.com 主站返回 HTTP 403，尚未验证登录时间线。
+如果页面只提供分片、直播、受保护内容或无法读取的直链，扩展无法保存。已在 x.com 公开帖子上验证原图、视频和动图，在公开主页上验证图片与视频混合批量保存。登录后的个人首页未纳入这次实测。
 
 ## 隐私与安全
 
 图片、视频与动图的扩展预览和下载请求默认不带 Cookie。Pixiv 官方作品和列表接口按需使用本站登录状态。普通图站按需授权，不需要提供账号密码或复制 Cookie。
 
-点击顶栏盾牌可打开隐私设置。开启无痕下载并保存后，盾牌会变成绿色。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.7.0/PRIVACY.md)
+点击顶栏盾牌可打开隐私设置。开启无痕下载并保存后，盾牌会变成绿色。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.7.1/PRIVACY.md)
 
 ## 安装
 
@@ -36,7 +42,7 @@
 2. 在 Edge 地址栏打开 `edge://extensions`，使用 Chrome 时打开 `chrome://extensions`。开启「开发人员模式」。
 3. 点击「加载解压缩的扩展」，选择直接包含 `manifest.json` 的文件夹。若装过旧版，先停用旧版以免重复运行。
 
-确认扩展卡片显示 1.7.0，刷新已打开的网页。若更换了加载目录，请核对保存位置和网站授权。需要 Chromium 116 或更高版本。
+确认扩展卡片显示 1.7.1，刷新已打开的网页。若更换了加载目录，请核对保存位置和网站授权。需要 Chromium 116 或更高版本。
 
 ## 选择保存位置
 
@@ -62,4 +68,4 @@
 
 扫描和队列管理在本地完成，预览和下载会请求相应的网站与相应媒体服务器。扩展不提供外部上传或统计服务。
 
-本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.7.0/LICENSE)。
+本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.7.1/LICENSE)。

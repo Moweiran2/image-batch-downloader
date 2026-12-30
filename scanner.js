@@ -185,9 +185,21 @@ export async function scanPage(opts) {
   const isX = u => /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(u.origin);
   const embed = u => /^https:\/\/platform\.(?:twitter|x)\.com$/.test(u.origin) && u.pathname==='/embed/Tweet.html';
   const xPage = isX(location) || embed(location);
-  if(xPage&&/^\/(?:i\/)?(?:messages|chat|settings)(?:\/|$)/i.test(location.pathname)){
+  if(xPage&&/^\/(?:i\/)?(?:messages|chat|settings|compose|login|flow)(?:\/|$)/i.test(location.pathname)){
     return {frame:'top',page:{url:location.origin+'/',title:'X',problem:'请打开 X 帖子或公开时间线后再扫描。'},items:[],total:0,limited:false};
   }
+  // 在首页，私信抽屉和发帖编辑器可以与帖子同时存在。
+  const privateUI='[data-testid^="DMDrawer" i],[data-testid^="DMConversation" i],[data-testid^="DMComposer" i],[data-testid^="messageEntry" i],[data-testid^="conversationTimeline" i],[data-testid="chatDrawer" i],[data-testid="chatConversation" i],[data-testid="tweetComposer" i],[data-testid="tweetTextarea_0"],[data-testid="tweetButtonInline"],[data-testid="toolBar"],[contenteditable="true"]';
+  function excluded(el){
+    for(let node=el;node;node=node.getRootNode?.()?.host){
+      if(node.closest(privateUI))return true;
+      if(node.closest('[data-testid="attachments"]')&&!node.closest('article,[data-testid="tweet"]'))return true;
+      const dialog=node.closest('[role="dialog"]');
+      if(dialog?.querySelector('[data-testid="tweetTextarea_0"],[data-testid="DMComposer"]')&&!node.closest('article,[data-testid="tweet"]'))return true;
+    }
+    return false;
+  }
+  const homeFeed=isX(location)&&/^\/(?:home\/?)?$/.test(location.pathname);
   const xPosts = new Map();
   const knownPosters = new Set();
   const unsupported = new Set();
@@ -238,7 +250,7 @@ export async function scanPage(opts) {
   const currentPost=xPage ? status(snapshot) : null;
   const playerSelector='[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="gifPlayer"]';
   function mediaPost(el) {
-    const direct=status(usable(el.closest('a[href]')?.href));
+    const direct=el.closest('[data-testid="tweetText"]')?null:status(usable(el.closest('a[href]')?.href));
     if (direct) return direct;
     const article=el.closest('article,[data-testid="tweet"]');
     const stamp=article?.querySelector('a[href*="/status/"] time');
@@ -271,6 +283,7 @@ export async function scanPage(opts) {
     const thumb=xPoster(raw);
     if (!thumb) return;
     const post=mediaPost(el);
+    if(homeFeed&&!post.postId)return;
     const u=new URL(thumb);
     if (!u.pathname.startsWith('/media/') || el.closest(playerSelector)) {
       hint(post,thumb,isGifVideo(el,'',thumb)?'animation':'video');
@@ -325,6 +338,7 @@ export async function scanPage(opts) {
       }
     }
     const post=xPage ? mediaPost(el) : {};
+    if(homeFeed&&!post.postId)return;
     const player=el.closest(playerSelector+',[data-testid="tweetPhoto"]');
     const poster=el.getAttribute('poster')||el.getAttribute('data-poster')||
       (anchor ? el.querySelector('img')?.src : player?.querySelector('img')?.src);
@@ -360,6 +374,10 @@ export async function scanPage(opts) {
   const handleElement = (el) => {
     const tag = el.localName;
 
+    if (xPage) {
+      if(!(tag==='video'||tag==='img'||tag==='a'||el.matches(playerSelector)||el.style?.backgroundImage?.includes('pbs.twimg.com/')))return;
+      if (snapshot!==location.href || excluded(el)) return;
+    }
     if (tag==='video') {video(el); return;}
     if (xPage) {
       // 跳过头像、表情、卡片封面和页面图标。某些未播放的帖子只有静态封面或占位播放器。
@@ -515,8 +533,8 @@ export async function scanPage(opts) {
 
   const resultPage = {
     url: String(location.href),
-    title: String(document.title || ''),
-    base: String(document.baseURI),
+    title: xPage ? 'X' : String(document.title || ''),
+    base: xPage ? location.origin+'/' : String(document.baseURI),
     unsupportedVideoCount:unsupported.size,
   };
   if (xPage) {
