@@ -1,5 +1,5 @@
 import {retention,identity,eligible,checkpoint,known,counts,forget,pendingRows,removeRows} from './journal.js';
-import {xPage} from './network.js';
+import {xPage,pattern} from './network.js';
 import {imagePolicy} from './network.js';
 import {loginFor,clearActivity,clearPrivateSelection,requireTrusted} from './privacy.js';
 import {pickerMessage} from './pixiv-picker.js';
@@ -8,6 +8,48 @@ import {pagesFor,resolveNames,clearPixivCache} from './pixiv.js';
 import {loadSettings,loadUi,buildFilename,pixivPath,joinPath,webUrl,basenameFromUrl} from './lib.js';
 import {loadLocation,readEntry,removeEntries,collectLocations} from './directory.js';
 import {prepare,finishChoice,retryLocation} from './delivery.js';
+
+import {initPixivWatch} from './pixiv-watch.js';
+import {rememberSites,expireSites,untrackSites} from './permissions.js';
+import {allowed,health,boot,cooling,blocked,resetLimits} from './governor.js';
+import {scopedIdentity,historyList,removeHistory} from './journal.js';
+initPixivWatch();
+let adaptive=true,videoMiB=256;
+async function purge(options={}){
+  await ensureDocument();
+  const res=await chrome.runtime.sendMessage({target:'offscreen',type:'purge-transfer',...options});
+  if(!res?.ok)throw Error('临时文件清理未完成');
+}
+chrome.permissions.onRemoved.addListener(change=>{
+  if(change.origins?.length)untrackSites(change.origins).catch(()=>{});
+  if(change.origins?.length)purge({abort:true}).catch(()=>{});
+});
+function jobPrefs(o,msg){
+  return {scope:o.historyScope,catalogDetails:o.catalogDetails,ignoreHistory:msg.ignoreHistory===true,
+    naming:o.naming,subfolders:o.subfolders,createdAt:Date.now(),maxVideoMiB:o.maxVideoMiB};
+}
+function coolJob(j,ms){
+  const until=blocked(j,ms);
+  setTimeout(schedule,Math.min(2147483646,until-Date.now()+60));
+  j.limited=(j.limited||0)+1;
+  if(j.limited>j.retries)return finish(j,'failed','HTTP 429，站点持续限流，请等待 '+Math.ceil((until-Date.now())/1000)+' 秒后重试');
+  return requeue(j);
+}
+function report(){
+  const s=summary();
+  if(privateUI||s.privateDone)return {ok:true,summary:s,rows:[],private:true};
+  const rows=[];
+  for(const j of jobs.values()){
+    if(j.privateMode)continue;
+    const {id,batch,state,index,total,mediaKind,original,strict,actualWidth,actualHeight,bytes,resumedBytes,
+      historySkipped,error,workId,pixivId,postId,kind}=j;
+    rows.push({id,batch,state,index,total,kind:mediaKind||kind||'image',original,strict,actualWidth,actualHeight,
+      bytes,resumedBytes,historySkipped,error,work:workId||pixivId||postId||'',name:j.name||j.title,
+      fallback:fellBack(j),retryAfter:Math.ceil(cooling(j)/1000),attempt:j.attempt||0,
+      verified:!!(j.original&&j.width===actualWidth&&j.height===actualHeight),upgraded:jobs.get(j.upgradeId)?.state==='done'});
+  }
+  return {ok:true,summary:s,rows};
+}
 
 const jobs = new Map();
 let privateSummary=null,pruning=false;
@@ -23,7 +65,8 @@ const key = j => 'job:' + j.id;
 function stored(j){
   if(j.kind==='page' && j.state==='done' && jobs.size>1200){
     const {id,workId,batch,kind,state,total,title,index,directory,privateMode}=j;
-    return {id,workId,batch,kind,state,total,title,index,directory,privateMode};
+    const {bytes,actualWidth,actualHeight,original,width,height}=j;
+    return {id,workId,batch,kind,state,total,title,index,directory,privateMode,bytes,actualWidth,actualHeight,original,width,height};
   }
   return j;
 }
@@ -78,6 +121,7 @@ async function syncPrefs(){
   resumeEnabled=!!opts.resumeEnabled;
   privateUI=!!place.privateMode;
   limit=opts.concurrency;
+  adaptive=opts.adaptive;videoMiB=opts.maxVideoMiB;
   for(const j of jobs.values()){
     if(!historyEnabled){j.history=false;delete j.historyKey;}
     if(!resumeEnabled){j.resume=false;j.recoverable=false;}
@@ -100,7 +144,7 @@ async function ensureDocument() {
   if (!creating) creating = (async()=>{
     const contexts = await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT']});
     if (!contexts.length) await chrome.offscreen.createDocument({
-      url:'offscreen.html', reasons:['BLOBS'], justification:'检查媒体格式并生成临时预览和下载链接'
+      url:'offscreen.html', reasons:['BLOBS','WORKERS'], justification:'检查媒体格式并生成临时预览和下载链接'
     });
   })().finally(()=>{creating=null;});
   return creating;
@@ -152,6 +196,11 @@ async function retrieve(url, page, expected, privateMode=false, media={}, signal
   let policy;
   try{policy=imagePolicy(url,source);}
   catch(e){return {ok:false,error:e.message,retryable:false};}
+  const playlist=media.stream||/\.(m3u8|mpd)$/i.test(new URL(url).pathname);
+  if(playlist)policy.referrer='';
+  if((media.imported||xPage(source)||media.video&&new URL(url).origin!==source)&&
+     !await chrome.permissions.contains({origins:[pattern(new URL(url).origin)]}))
+    return {ok:false,error:'该媒体站点未授权或已撤销，请重新授权',retryable:false};
   const unlock=await lockUrl(url,!!policy.referrer,signal);
   let rule;
   try {
@@ -168,13 +217,13 @@ async function retrieve(url, page, expected, privateMode=false, media={}, signal
       } catch (err) { console.warn('来源规则不可用',err.message); }
     }
     // 同一地址排队期间，用户可能撤销过登录授权。在请求前重新确认。
-    const authorized=await loginFor(source,privateMode);
+    const authorized=playlist||media.imported?'':await loginFor(source,privateMode);
     signal?.throwIfAborted();
     const id=signal?crypto.randomUUID():null;
     const cancel=()=>chrome.runtime.sendMessage({target:'offscreen',type:'cancel-preview',id}).catch(()=>{});
     signal?.addEventListener('abort',cancel,{once:true});
     try{
-      const result=await chrome.runtime.sendMessage({target:'offscreen',type:'fetch',url,expected,source,authorized,media,id});
+      const result=await chrome.runtime.sendMessage({target:'offscreen',type:'fetch',url,expected,source,authorized,media,id,privateMode});
       if(signal?.aborted){
         if(result?.url)await release(result.url);
         return {ok:false,cancelled:true};
@@ -244,6 +293,7 @@ async function finish(j, state, error='') {
   if (state!=='done'){delete j.digest;delete j.historyKey;}
   try {
     await persist(j);
+    if(j.resume&&state!=='failed')await purge({ids:[j.id]}).catch(()=>{});
     if(j.directory)await removeEntries(['receipt:'+j.id]).catch(()=>{});
   }
   catch { warning='会话存储空间不足，请清理已完成任务'; }
@@ -295,14 +345,15 @@ const fellBack=j=>!!(j.fellBack||(j.used&&j.used!==j.url));
 async function alreadySaved(j,k){
   if(!j.history||!historyEnabled||!k||j.privateMode)return false;
   // 只复用已经成功的记录。另一个同键任务正在保存时，让后来的任务等待结果。
-  const found=await known(k).catch(()=>false);
+  k=await scopedIdentity(j,k);
+  const found=!j.ignoreHistory&&await known(k,j.scope==='smart').catch(()=>false);
   if(!j.history||!historyEnabled)return false;
   if(found){
     j.historySkipped=true;
     await finish(j,'duplicate');
     return true;
   }
-  const owner=Array.from(jobs.values()).find(other=>other!==j&&other.historyKey===k&&!fellBack(other)&&
+  const owner=Array.from(jobs.values()).find(other=>other!==j&&(!j.ignoreHistory||j.batch===other.batch)&&other.historyKey===k&&!fellBack(other)&&
     (live.has(other.id)&&['done','fetching','saving'].includes(other.state)));
   if(owner){
     if(owner.state==='done'){
@@ -342,6 +393,7 @@ async function processJob(j) {
   if(keyBefore&&!confirmPixels&&await alreadySaved(j,keyBefore))return;
   const video=videoJob(j);
   const media={
+    stream:j.stream,imported:j.imported,maxVideoMiB:j.maxVideoMiB||videoMiB,
     video,motionVideo:j.motionVideo,animation:j.mediaKind==='animation',
     mediaKinds:j.mediaKinds,digest:!!(j.dedupe||j.history&&!keyBefore),
     minWidth:!video&&j.strict?j.minWidth:0,minHeight:!video&&j.strict?j.minHeight:0
@@ -354,7 +406,9 @@ async function processJob(j) {
       j.attempt=attempt+1;
       if(attempt)await wait(700*2**(attempt-1));
       if(offline()){img={ok:false,retryable:true};break;}
-      media.measure=!video&&(j.strict||url!==j.url);
+      media.measure=!video;
+      media.resumeId=j.resume&&j.recoverable&&j.url===url?j.id:undefined;
+      media.expires=j.expires;
       media.transfer=crypto.randomUUID();
       transfers.set(media.transfer,{time:Date.now()});
       try{
@@ -362,9 +416,9 @@ async function processJob(j) {
       }catch(e){img={ok:false,error:e.message,retryable:true};}
       finally{transfers.delete(media.transfer);}
       if(img?.status===429||img?.retryAfter){
-        const hint=img.retryAfter?'请至少等待 '+Math.ceil(img.retryAfter/1000)+' 秒后重试':'请求过于频繁，请稍后重试';
-        return finish(j,'failed',img.error+'，'+hint);
+        return coolJob(j,img.retryAfter);
       }
+      if(adaptive&&(img?.ok||img?.retryable))health(j,!!img?.ok,limit);
       if(img?.ok||!img?.retryable||offline())break;
     }
     if(img?.ok){j.used=url;break;}
@@ -373,12 +427,15 @@ async function processJob(j) {
   }
   if(!img?.ok)return finish(j,'failed',(mainOnly?'未保存原始文件 · ':'')+[...new Set(errors)].join(' / '));
   j.blob=img.url;
+  j.bytes=img.bytes||img.size||0;
+  j.reused=!!img.reused;j.stream=img.stream||j.stream;
+  j.resumedBytes=img.resumedBytes||0;
   j.actualWidth=img.width||0;
   j.actualHeight=img.height||0;
   if(j.used!==j.url)delete j.historyKey;
   if(confirmPixels&&await alreadySaved(j,keyBefore))return;
   if(j.used===j.url&&!keyBefore&&img.digest&&await alreadySaved(j,'b:'+img.digest))return;
-  if (j.dedupe) {
+  if (j.dedupe && img.digest) {
     const same = Array.from(jobs.values()).find(other=>other.batch===j.batch && other.digest===img.digest);
     if (same) {
       // 等待首份文件落盘。若首份保存失败，重复项可以接替保存。
@@ -446,7 +503,7 @@ function schedule() {
     let videoBusy=[...live].some(id=>videoJob(jobs.get(id)));
     for (const j of jobs.values()) {
       if (live.size>=limit) break;
-      if (j.state!=='queued') continue;
+      if (j.state!=='queued'||!allowed(j,live,jobs,adaptive)) continue;
       if (j.kind==='work' && resolving) continue;
       // 每次只保存一个视频，排队中的其他视频不占用图片并发名额。
       if (videoJob(j)) {
@@ -503,6 +560,7 @@ async function requeue(j){
   schedule();
 }
 function interrupted(j,e){
+  if(e.status===429)return coolJob(j,e.retryAfter);
   if(offline()&&j.state==='fetching'&&!j.blob)
     return requeue(j).catch(err=>finish(j,'failed',err.message));
   return finish(j,'failed',e.message);
@@ -538,11 +596,18 @@ async function retryOriginal(id){
 let restoring=true;
 async function restore() {
   const rules = await dnr.getSessionRules();
-  if (rules.length) await dnr.updateSessionRules({removeRuleIds:rules.map(r=>r.id)});
+  const obsolete=rules.filter(r=>r.id<1900000000);
+  if (obsolete.length) await dnr.updateSessionRules({removeRuleIds:obsolete.map(r=>r.id)});
+  await expireSites().catch(()=>{warning='临时授权未移除，请在高级设置检查';});
   await loadUi();
   await syncPrefs();
   const saved=await storage.get(null);
+  boot(saved.governor,schedule);
   paused=!!saved.queuePaused;
+  const stale=Object.keys(saved).filter(k=>k.startsWith('tool:')&&!(saved[k]?.at>Date.now()-600000));
+  if(stale.length)await storage.remove(stale);
+  const {artistDraft}=await chrome.storage.local.get('artistDraft');
+  if(artistDraft&&(!resumeEnabled||privateUI||artistDraft.until<Date.now()))await chrome.storage.local.remove('artistDraft');
   for (const [id,j] of Object.entries(saved)) {
     if (!id.startsWith('job:')) continue;
     if(!historyEnabled){j.history=false;delete j.historyKey;}
@@ -554,6 +619,7 @@ async function restore() {
   }
   await restoreCheckpoints();
   for(const j of jobs.values())j.recoverable=!!j.resume&&eligible(j);
+  await purge({keepIds:[...jobs.values()].filter(j=>j.recoverable).map(j=>j.id)}).catch(()=>{});
   const keep=new Set();
   for(const j of jobs.values()){
     if(j.directory)keep.add('batch:'+j.directory);
@@ -586,7 +652,13 @@ const ready = restore().catch(e=>{warning='队列恢复失败：'+e.message; con
 let mutating=Promise.resolve(),prefsReady=Promise.resolve();
 chrome.storage.onChanged.addListener((changes,area)=>{
   if(area!=='local'||!['historyEnabled','resumeEnabled','locationRevision','preferences'].some(k=>changes[k]))return;
-  prefsReady=prefsReady.then(()=>ready).then(syncPrefs).catch(()=>{warning='设置更新失败，请重新打开设置保存';});
+  prefsReady=prefsReady.then(()=>ready).then(syncPrefs).then(async()=>{
+    if(changes.resumeEnabled&&!resumeEnabled){await chrome.storage.local.remove('artistDraft');await purge();}
+    if(changes.locationRevision&&privateUI){
+      await chrome.storage.local.remove(['artistDraft','pixivProCheckpoint','pixivWatchV1']);
+      await purge();
+    }
+  }).catch(()=>{warning='设置更新失败，请重新打开设置保存';});
 });
 function serialize(fn) {
   mutating=mutating.then(fn,fn);
@@ -597,6 +669,7 @@ async function clear() {
   const old=[...jobs.values()];
   await storage.remove(old.map(key));
   await saveInOrder(()=>removeRows(old.filter(j=>j.resume).map(j=>j.id)));
+  if(old.some(j=>j.resume))await purge({ids:old.map(j=>j.id)}).catch(()=>{});
   jobs.clear();
   privateSummary=null;
   if(!artistController)artistInfo=null;
@@ -620,7 +693,7 @@ async function enqueueWorks(msg,opts,target) {
     if(active.has(id))continue;
     active.add(id);
     const name=String(item.name||id).slice(0,100);
-    rows.push({...planFor(opts,target),id:crypto.randomUUID(),batch,kind:'work',workId:id,name:id+' · '+name,title:name,
+    rows.push({...planFor(opts,target),...jobPrefs(opts,msg),id:crypto.randomUUID(),batch,kind:'work',workId:id,name:id+' · '+name,title:name,
       owner:item.owner||msg.wholeAuthor||listContext(msg.pageUrl)?.author||'',userName:String(item.userName||'').slice(0,70),
       named:target.named,privateMode:target.privateMode,directory:target.directory,artistId:msg.wholeAuthor||'',
       folder:target.named?folder:joinPath(folder,id),page:'https://www.pixiv.net/',
@@ -638,7 +711,8 @@ async function enqueueWorks(msg,opts,target) {
 
 function pageTask(work,entry,total,id) {
   const number=entry.number;
-  const j={id,history:work.history,resume:work.resume,batch:work.batch,workId:work.workId,artistId:work.artistId,kind:'page',title:work.title,
+  const j={id,scope:work.scope,catalogDetails:work.catalogDetails,ignoreHistory:work.ignoreHistory,naming:work.naming,
+    subfolders:work.subfolders,createdAt:work.createdAt,userName:work.userName,owner:work.owner,history:work.history,resume:work.resume,batch:work.batch,workId:work.workId,artistId:work.artistId,kind:'page',title:work.title,
     folder:work.folder,privateMode:work.privateMode,directory:work.directory,indexPrefix:work.indexPrefix,index:number,total,
     page:work.page,name:work.workId+'_p'+(number-1),retries:work.retries,
     original:true,alternatives:[],dedupe:false,state:'queued'};
@@ -652,7 +726,9 @@ async function expandWork(work) {
   if(jobs.size>20)await wait(360);
   if(work.state!=='fetching'||jobs.get(work.id)!==work)return;
   const pages=await pagesFor(work.workId,true,work.reload);
-  const folder=work.named?pixivPath(work.folder,await resolveNames(work)):work.folder;
+  if(work.named||work.catalogDetails||/\{(author|authorId|title)\}/.test(work.naming+work.subfolders))
+    Object.assign(work,await resolveNames(work));
+  const folder=work.named?pixivPath(work.folder,work):work.folder;
   await serialize(async()=>{
     if(work.state!=='fetching' || jobs.get(work.id)!==work)return;
     // 第 1 页沿用作品任务的存储键，整部作品一次写入，不留下重复的父任务。
@@ -678,10 +754,15 @@ async function enqueue(msg,opts,target) {
   if (!current.pending && !current.failed) await clear();
   const page=webUrl(msg.pageUrl);
   let folder=target.base;
-  if(target.named && page && valid.every(v=>v.original===true)){
+  let meta={};
+  if((target.named||opts.catalogDetails||/\{(author|authorId|title)\}/.test(opts.naming+opts.subfolders)) && page && valid.every(v=>v.original===true)){
     const u=new URL(page);
     const art=u.origin==='https://www.pixiv.net' && u.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]+)?\/)?artworks\/([1-9]\d{0,14})\/?$/i);
-    if(art)folder=pixivPath(folder,await resolveNames({workId:art[1]}));
+    if(art){
+      const {workId,...names}=await resolveNames({workId:art[1]});
+      meta=names;
+      if(target.named)folder=pixivPath(folder,{...meta,workId});
+    }
   }
   const batch=crypto.randomUUID();
   const strict=(['strict','hd','all','current'].includes(msg.quality)?msg.quality:opts.quality)==='strict';
@@ -691,7 +772,7 @@ async function enqueue(msg,opts,target) {
   const rows=valid.map((v,i)=>{
     let url=webUrl(v.url);
     // 登录例外只按扫描时的顶层页面判断，不接受跨域子框架声明的来源。
-    const origin=page;
+    const origin=msg.imported?new URL(url).origin+'/':page;
     const original=v.original===true;
     const mediaKind=supportedKinds.includes(v.kind)?v.kind:'image';
     const motionVideo=mediaKind==='animation' && v.motionVideo===true;
@@ -702,7 +783,11 @@ async function enqueue(msg,opts,target) {
     if(strict)url=strictSource(url,origin,mediaKind==='video'||motionVideo);
     const pix=original&&new URL(url).pathname.match(/\/(\d+)_p(\d+)\.[a-z0-9]+$/i);
     const alternatives=original||strict ? [] : [...new Set((v.alternatives||[]).map(webUrl).filter(u=>u && u!==url))].slice(0,2);
-    return {...planFor(opts,target),id:crypto.randomUUID(),batch,url,alternatives,original,mediaKind,mediaKinds,motionVideo,
+    const x=xPage(origin);
+    return {...planFor(opts,target),...jobPrefs(opts,msg),...meta,imported:!!msg.imported,
+      ...x?{authorName:/^[a-z0-9_]{1,15}$/i.test(v.authorName||'')?v.authorName:'',
+        postId:/^\d{1,22}$/.test(v.postId)?String(v.postId):'',mediaIndex:threshold(v.mediaIndex),publishedAt:Number(v.publishedAt)||0}:{},
+      stream:['hls','dash'].includes(v.stream)?v.stream:undefined,id:crypto.randomUUID(),batch,url,alternatives,original,mediaKind,mediaKinds,motionVideo,
       ...pix?{pixivId:pix[1],pixivNumber:Number(pix[2])+1}:{},
       noRecovery:!!(signed&&page&&new URL(page).origin===signed),strict,minWidth,minHeight,
       width:original?v.width:0,height:original?v.height:0,name:v.name||basenameFromUrl(url),
@@ -737,6 +822,7 @@ async function change(msg,redirect=null) {
       else j.reload=true;
     }
     j.state=retry ? 'queued':'cancelled';
+    delete j.limited;
     delete j.chooseAgain;
     delete j.recovered;
     delete j.downloadId;
@@ -745,13 +831,14 @@ async function change(msg,redirect=null) {
     delete j.error;
   }
   if(rows.length)await persist(...rows);
+  if(!retry&&rows.length)await purge({ids:rows.map(j=>j.id)}).catch(()=>{});
   if(!retry&&paused&&!summary().pending)return controlQueue(false);
   schedule();
   return {ok:true,count:rows.length};
 }
 
 // 画师全部作品独立于弹窗的存活时间。清单读取未完成时不提交半份批次。
-async function downloadAuthor(raw,settings,target){
+async function downloadAuthor(raw,settings,target,ignoreHistory){
   if(artistController)throw Error('正在读取另一份画师清单');
   const author=listContext(raw)?.author;
   if(!author)throw Error('请在画师主页选择「下载画师全部」');
@@ -763,12 +850,16 @@ async function downloadAuthor(raw,settings,target){
     message:'正在获取画师 '+author+' 的作品清单…'};
   badge();
   try {
-    ctx.ids=await authorIds(ctx,signal);
+    const canSave=settings.resumeEnabled&&!target.privateMode;
+    const saved=canSave?(await chrome.storage.local.get('artistDraft')).artistDraft:null;
+    const draft=saved?.author===author&&saved.until>Date.now()?saved:null;
+    ctx.ids=draft?.ids||await authorIds(ctx,signal);
+    if(draft){info.animated=draft.animated;info.missing=draft.missing;}
     info.total=ctx.ids.length;
     if(!info.total)throw Error('未找到可访问的插画或漫画');
-    const items=[];
+    const items=draft?.items||[];
     const last=Math.ceil(info.total/authorSize);
-    for(let n=1;n<=last;n++){
+    for(let n=draft?.next||1;n<=last;n++){
       info.message='画师 '+author+' · 读取清单 '+n+' / '+last+' 页 · 共 '+info.total+' 部';
       if(n>1)await pause(850,signal);
       const part=await readList(ctx,n,signal);
@@ -776,13 +867,19 @@ async function downloadAuthor(raw,settings,target){
       info.missing+=part.missing;
       info.processed=Math.min(n*authorSize,info.total);
       items.push(...part.items);
+      if(canSave&&resumeEnabled&&!privateUI){
+        const artistDraft={author,ids:ctx.ids,next:n+1,items:items.map(({workId,url,owner})=>({workId,url,owner})),
+          missing:info.missing,animated:info.animated,until:Date.now()+retention};
+        await chrome.storage.local.set({artistDraft}).catch(()=>{warning='画师清单过大，无法完整记录断点';});
+      }
     }
     if(!items.length)throw Error('没有可下载的静态作品，请检查访问权限');
     const result=await serialize(async()=>{
       signal.throwIfAborted();
       limit=settings.concurrency;
-      return enqueueWorks({pageUrl:raw,wholeAuthor:author,items},settings,target);
+      return enqueueWorks({pageUrl:raw,wholeAuthor:author,items,ignoreHistory},settings,target);
     });
+    if(canSave)await chrome.storage.local.remove('artistDraft').catch(()=>{});
     info.queued=result.queued;
     info.message='画师 '+author+' · 已提交 '+result.queued+' 部'+
       (result.skipped?' · 已在队列 '+result.skipped+' 部':'')+
@@ -799,7 +896,7 @@ async function downloadAuthor(raw,settings,target){
 async function submit(request){
   const {msg,opts,target}=request;
   if(msg.type==='retry')return serialize(()=>change(msg,request));
-  const result=msg.type==='download-author' ? await downloadAuthor(msg.pageUrl,opts,target) :
+  const result=msg.type==='download-author' ? await downloadAuthor(msg.pageUrl,opts,target,msg.ignoreHistory) :
     await serialize(()=>enqueue(msg,opts,target));
   if(target.privateMode&&result.queued){
     const ctx=listContext(msg.pageUrl);
@@ -808,7 +905,7 @@ async function submit(request){
   }
   return {...result,location:target.label};
 }
-const messages=new Set(['pause-queue','resume-queue','retry-original','clear-history','storage-stats','clear-activity','finish-choice','pixiv-picker','download-author','stop-author','work-pages','enqueue','status','retry','cancel','clear','preview','probe-kind','release-preview']);
+const messages=new Set(['report','tool-media','temporary-grants','expire-grants','history-list','remove-history','transfer-stats','purge-cache','pause-queue','resume-queue','retry-original','clear-history','storage-stats','clear-activity','finish-choice','pixiv-picker','download-author','stop-author','work-pages','enqueue','status','retry','cancel','clear','preview','probe-kind','release-preview']);
 // 同时最多三个后台预览，另留一个名额给用户主动打开的大图或播放器。
 let previews=0;
 const previewQueue=[];
@@ -841,6 +938,26 @@ async function handle(msg,sender,signal) {
   await prefsReady;
   if (msg.type==='status') return summary(msg.details);
   if (restoring) throw new Error(warning);
+  if(msg.type==='temporary-grants')return serialize(()=>rememberSites(msg.origins));
+  if(msg.type==='expire-grants'){await expireSites(true);return {ok:true};}
+  if(msg.type==='report')return report();
+  if(msg.type==='history-list'){
+    await writing;return {ok:true,rows:historyEnabled&&!privateUI?await historyList():[],enabled:historyEnabled&&!privateUI};
+  }
+  if(msg.type==='remove-history')return serialize(async()=>{
+    if(summary().pending||privateUI)throw Error('请先结束下载并退出无痕模式');
+    const keys=new Set(msg.keys);
+    await saveInOrder(()=>removeHistory([...keys]));
+    const changed=[...jobs.values()].filter(j=>keys.has(j.historyKey));
+    for(const j of changed)delete j.historyKey;
+    if(changed.length)await persist(...changed);
+    return {ok:true};
+  });
+  if(msg.type==='transfer-stats'){await ensureDocument();return chrome.runtime.sendMessage({target:'offscreen',type:'transfer-stats'});}
+  if(msg.type==='purge-cache'){
+    if(summary().pending||live.size||previews)throw Error('请先结束所有传输');
+    await purge();return {ok:true};
+  }
   if(msg.type==='pause-queue'||msg.type==='resume-queue')return serialize(()=>controlQueue(msg.type==='pause-queue'));
   if(msg.type==='retry-original'&&privateUI)throw Error('无痕模式不使用此前的回退记录');
   if(msg.type==='retry-original')return serialize(()=>retryOriginal(msg.id));
@@ -863,6 +980,7 @@ async function handle(msg,sender,signal) {
     if(!sender.url.startsWith(chrome.runtime.getURL('options.html')))throw Error('请从设置页操作');
     return serialize(async()=>{
       if(artistController||summary().pending||live.size)throw Error('请等待当前下载完成，再清理记录');
+      await purge();await expireSites(true);resetLimits();
       await clearActivity();
       await clear();
       await saveInOrder(()=>forget(true,true));
@@ -886,6 +1004,15 @@ async function handle(msg,sender,signal) {
     return {ok:true,pages};
   }
   if (msg.type==='release-preview') { await release(msg.url); return {ok:true}; }
+  if(msg.type==='tool-media'){
+    if(!sender.url.startsWith(chrome.runtime.getURL('center.html')))throw Error('请从工具页操作');
+    const url=webUrl(msg.url),page=webUrl(msg.pageUrl);
+    if(!url||!page)throw Error('媒体网址无效');
+    const video=msg.kind==='video'||msg.motionVideo===true;
+    const expected=msg.original?{width:Number(msg.width),height:Number(msg.height)}:null;
+    return retrieve(url,page,expected,privateUI,{video,animation:msg.kind==='animation',motionVideo:msg.motionVideo,
+      stream:msg.stream,maxVideoMiB:videoMiB,measure:!video,digest:false});
+  }
   if (msg.type==='preview'||msg.type==='probe-kind') {
     const probe=msg.type==='probe-kind';
     const url=webUrl(msg.url), page=webUrl(msg.pageUrl);
@@ -898,7 +1025,7 @@ async function handle(msg,sender,signal) {
     if(!await enterPreview(!probe && msg.large,signal))return {ok:false,cancelled:true};
     try {
       const thumbnail=!video&&!probe&&!msg.large&&msg.thumbnail===true;
-      const media={video,motionVideo,probe,thumbnail};
+      const media={video,motionVideo,probe,thumbnail,maxVideoMiB:videoMiB,stream:msg.stream};
       if(thumbnail)media.digest=false;
       const res=await retrieve(url,new URL(page).origin+'/',null,(await loadLocation()).privateMode,media,signal);
       if (res.ok&&!probe) setTimeout(()=>release(res.url),video?600000:20000);
@@ -933,7 +1060,7 @@ chrome.runtime.onMessage.addListener((msg,sender,send)=>{
     if(msg?.type==='network-change')networkChanged();
     return false;
   }
-  if(!messages.has(msg?.type))return false;
+  if(msg?.target==='offscreen'||!messages.has(msg?.type))return false;
   handle(msg,sender).then(send,e=>send({ok:false,error:e.message}));
   return true;
 });
@@ -960,3 +1087,5 @@ setInterval(async()=>{
 chrome.runtime.onInstalled.addListener(d=>{
   if (d.reason==='install') chrome.runtime.openOptionsPage().catch(()=>{});
 });
+
+chrome.runtime.onStartup.addListener(()=>{ready.then(()=>expireSites()).catch(()=>{});});

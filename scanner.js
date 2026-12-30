@@ -220,6 +220,8 @@ export async function scanPage(opts) {
       if (!prev.thumb && meta.thumb) prev.thumb=meta.thumb;
       if (meta.motionVideo) {prev.motionVideo=true;prev.kind='animation';}
       if (meta.postId && !prev.postId) prev.postId=meta.postId;
+      if(meta.authorName && prev.postId===meta.postId)prev.authorName=meta.authorName;
+      if(meta.publishedAt && prev.postId===meta.postId)prev.publishedAt=meta.publishedAt;
       if (meta.mediaIndex && !prev.mediaIndex) prev.mediaIndex=meta.mediaIndex;
       return;
     }
@@ -228,6 +230,9 @@ export async function scanPage(opts) {
     const item={url,width,height,name,ext,kind,from:meta.from||'img',origin:location.origin,
       alternatives:meta.alternatives||[],hd:!!meta.hd};
     if (meta.thumb) item.thumb=meta.thumb;
+    if (meta.stream) item.stream=meta.stream;
+    if (meta.authorName) item.authorName=meta.authorName;
+    if (meta.publishedAt) item.publishedAt=meta.publishedAt;
     if (meta.motionVideo) item.motionVideo=true;
     if (xPage) {item.postId=meta.postId||'';item.mediaIndex=meta.mediaIndex||0;}
     index.set(url,item);
@@ -245,21 +250,40 @@ export async function scanPage(opts) {
     }
     if (!isX(u)) return null;
     const m=/^\/(?:[\w]+|i\/web)\/status(?:es)?\/([1-9]\d{0,19})(?:\/(?:video|photo)\/([1-4]))?\/?$/.exec(u.pathname);
-    return m ? {postId:m[1],mediaIndex:Number(m[2]||0)} : null;
+    if(!m)return null;
+    const handle=u.pathname.match(/^\/(\w{1,15})\/status(?:es)?\//)?.[1];
+    return {postId:m[1],mediaIndex:Number(m[2]||0),authorName:handle&&handle!=='i'?handle:''};
+  }
+  function postStamp(post,el) {
+    if(!post?.postId)return post||{};
+    const time=el.closest('article,[data-testid="tweet"]')?.querySelector('a[href*="/status/"] time[datetime]');
+    const permalink=status(usable(time?.closest('a')?.href));
+    if(permalink?.postId===post.postId){
+      if(!post.authorName)post.authorName=permalink.authorName;
+      const publishedAt=Date.parse(time.getAttribute('datetime'));
+      if(publishedAt>0&&publishedAt<=Date.now()+86400000)post.publishedAt=publishedAt;
+    }
+    // 只有符合 X 时间范围的 Snowflake 才用作日期兜底。只在图库筛选，不收集个人资料。
+    if(!post.publishedAt && /^\d{16,20}$/.test(post.postId)){
+      const instant=Number(BigInt(post.postId)>>22n)+1288834974657;
+      if(instant<=Date.now()+86400000)post.publishedAt=instant;
+    }
+    return post;
   }
   const currentPost=xPage ? status(snapshot) : null;
   const playerSelector='[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="gifPlayer"]';
   function mediaPost(el) {
     const direct=el.closest('[data-testid="tweetText"]')?null:status(usable(el.closest('a[href]')?.href));
-    if (direct) return direct;
-    const article=el.closest('article,[data-testid="tweet"]');
+    if (direct) return postStamp(direct,el);
+    const article=el.closest('article,[data-testid="tweet"]')||
+      el.closest('[data-testid="mediaGridItem"],[data-testid="cellInnerDiv"]');
     const stamp=article?.querySelector('a[href*="/status/"] time');
     const byTime=status(usable(stamp?.closest('a')?.href));
-    if (byTime) return byTime;
+    if (byTime) return postStamp(byTime,el);
     const link=article?.querySelector('a[href*="/status/"]');
     const byLink=status(usable(link?.href));
-    if (byLink && !link.closest('[data-testid="tweetText"]')) return {postId:byLink.postId,mediaIndex:0};
-    return currentPost || {};
+    if (byLink && !link.closest('[data-testid="tweetText"]')) return postStamp(byLink,el);
+    return postStamp({...currentPost},el);
   }
   function xPoster(raw) {
     const url=usable(raw);
@@ -274,7 +298,7 @@ export async function scanPage(opts) {
     if (thumb) {xPosts.delete(prefix); knownPosters.add(prefix);}
     if (xPosts.size>=limit && !xPosts.has(key)) {limited=true; return;}
     const prev=xPosts.get(key);
-    if (!prev || kind==='animation') xPosts.set(key,{id,thumb,kind,index:i});
+    if (!prev || kind==='animation') xPosts.set(key,{id,thumb,kind,index:i,authorName:post.authorName,publishedAt:post.publishedAt});
   }
   const isGifVideo=(el,url,thumb) => /\/tweet_video(?:_thumb)?\//.test(url+' '+thumb)
     || !!el.closest('[data-type="gif" i],[data-media-type="animated_gif" i],[data-testid="gifPlayer" i]')
@@ -304,12 +328,20 @@ export async function scanPage(opts) {
     if (hd && o.quality==='all') add(thumb,{...post,name,width:el.naturalWidth,height:el.naturalHeight});
   }
 
-  // 只收集文件直链。播放器的 blob、分段媒体及播放列表不能直接当作视频保存。
+  // 只提交普通网页的明确点播清单，下载端另行校验同源分片和加密状态。X 仍只接受完整视频。
+  function playlist(u,type){
+    if(xPage || !/^https?:$/.test(u.protocol))return '';
+    if(/\.m3u8$/i.test(u.pathname)||/^application\/(?:vnd\.apple\.mpegurl|x-mpegurl)$/i.test(type))return 'hls';
+    if(/\.mpd$/i.test(u.pathname)||type==='application/dash+xml')return 'dash';
+    return '';
+  }
   function videoSource(raw,node) {
     const url=usable(raw);
     if (!url || !url.startsWith('http') || (xPage&&!url.startsWith('https://video.twimg.com/'))) return null;
     const u=new URL(url), ext=formatOf(url);
     const type=(node.getAttribute('type')||'').toLowerCase().split(';')[0].trim();
+    const stream=playlist(u,type);
+    if(stream)return {url,stream,ext:'mp4',w:0,h:0};
     if (/mpegurl|dash\+xml|mpegts/.test(type) ||
         /(?:^|[./=])(?:m3u8?|mpd|m4s|ism|ts|dash|hls)(?:$|[/?&])/i.test(u.pathname+u.search)) return null;
     const mimeExt=({'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/x-m4v':'m4v'})[type];
@@ -344,7 +376,8 @@ export async function scanPage(opts) {
       (anchor ? el.querySelector('img')?.src : player?.querySelector('img')?.src);
     const posterUrl=xPage ? xPoster(poster) : usable(poster);
     const thumb=posterUrl.startsWith('http')?posterUrl:'';
-    const choices=[...candidates.values()];
+    const files=[...candidates.values()];
+    const choices=files.some(c=>!c.stream)?files.filter(c=>!c.stream):files;
     const motion=isGifVideo(el,choices[0]?.url||'',thumb);
     const kind=motion?'animation':'video';
     if (xPage) hint(post,thumb,kind);
@@ -357,10 +390,10 @@ export async function scanPage(opts) {
     else choices.sort((a,b)=>b.h-a.h||b.w-a.w);
     const name=el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('download')||'';
     for (const choice of o.quality==='all' ? choices : choices.slice(0,1)) {
-      const {url,ext,w,h}=choice;
+      const {url,ext,w,h,stream}=choice;
       const width=w||(url===current?el.videoWidth:0),height=h||(url===current?el.videoHeight:0);
-      const alternatives=o.quality==='all'?[]:choices.filter(c=>c.url!==url && c.ext===ext).slice(0,2).map(c=>c.url);
-      add(url,{...post,width,height,kind,ext,thumb,name,alternatives,from:'video',motionVideo:motion,
+      const alternatives=o.quality==='all'||stream?[]:choices.filter(c=>c.url!==url && c.ext===ext).slice(0,2).map(c=>c.url);
+      add(url,{...post,width,height,kind,ext,stream,thumb,name,alternatives,from:'video',motionVideo:motion,
         hd:o.quality==='hd'&&choices.length>1&&url!==current});
     }
   }
@@ -396,7 +429,7 @@ export async function scanPage(opts) {
       const link=usable(el.getAttribute('href'));
       if (!link || !link.startsWith('http')) return;
       const ext=formatOf(link);
-      if (videoExts.has(ext) || /^video\/(?:mp4|webm|quicktime|x-m4v)$/i.test(el.type)) video(el);
+      if (videoExts.has(ext) || playlist(new URL(link),el.type) || /^video\/(?:mp4|webm|quicktime|x-m4v)$/i.test(el.type)) video(el);
       else if (animations.has(ext)) add(link,{from:'link',name:el.download||el.title});
       return;
     }
@@ -407,7 +440,7 @@ export async function scanPage(opts) {
       const full=['data-original','data-full','data-large','data-hi-res','data-origin','data-actualsrc']
         .map(k=>usable(attr(k))).filter(Boolean);
       const link=usable(el.closest?.('a[href]')?.getAttribute('href'));
-      if (link && link.startsWith('http') && (videoExts.has(formatOf(link)) || animations.has(formatOf(link)))) return;
+      if (link && link.startsWith('http') && (videoExts.has(formatOf(link)) || playlist(new URL(link),'') || animations.has(formatOf(link)))) return;
       if (link && /^https?:/i.test(link) && /\.(jpe?g|png|gif|bmp|avif|webp|tiff?|svg)$/i.test(new URL(link).pathname)) {
         full.push(link);
       }
@@ -433,6 +466,7 @@ export async function scanPage(opts) {
         const rest=unique.filter(u=>u!==url && u.startsWith('http'));
         if (current && current!==url && current.startsWith('http') && rest.length>1) rest.splice(1,0,current);
         add(url,{width,height,name:alt.length>=2 && alt.length<=60 ? alt : '',from:'img',
+          thumb:current!==url&&current.startsWith('http')&&new URL(current).origin===new URL(url).origin?current:'',
           hd:url!==current && o.quality==='hd',alternatives:o.quality==='all' ? [] : [...new Set(rest)].slice(0,2)});
       }
       return;

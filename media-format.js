@@ -125,17 +125,19 @@ function movie(data) {
   let media=false,video=false;
   for(const box of boxes(0,data.byteLength)) {
     if(box.name==='mdat' && box.end>box.start)media=true;
+    if(box.name==='pssh')throw invalid('不支持加密视频');
     if(box.name!=='moov')continue;
     for(const track of boxes(box.start,box.end)) {
+      if(track.name==='pssh')throw invalid('不支持加密视频');
       if(track.name!=='trak')continue;
       const mdia=child(track,'mdia');
       const h=child(mdia,'hdlr');
-      if(!h || h.start+12>h.end || tag(data,h.start+8)!=='vide')continue;
+      const visual=h && h.start+12<=h.end && tag(data,h.start+8)==='vide';
       const sd=child(child(child(mdia,'minf'),'stbl'),'stsd');
       if(!sd || sd.start+8>sd.end || !data.getUint32(sd.start+4))continue;
       for(const sample of boxes(sd.start+8,sd.end)){
-        if(['encv','drmi'].includes(sample.name))throw invalid('不支持加密视频');
-        if(sample.end-sample.start>=78)video=true;
+        if(['encv','enca','drmi','drms'].includes(sample.name))throw invalid('不支持加密视频');
+        if(visual && sample.end-sample.start>=78)video=true;
       }
     }
   }
@@ -204,15 +206,18 @@ function webm(data) {
   return 'webm';
 }
 
+// 同一段校验既可读取内存 DataView，也可通过专用线程的小窗口读取大文件。
+export function describeVideo(data,request={}) {
+  if(!videoHeader(data))throw invalid('未取得完整视频，已跳过封面或播放列表');
+  const ext=data.getUint32(0)===0x1a45dfa3 ? webm(data) : movie(data);
+  const kind=request.motionVideo?'animation':'video';
+  if(request.mediaKinds && !request.mediaKinds.includes(kind))throw invalid('视频种类与本批选择不符，已跳过');
+  return {ext,kind};
+}
+
 export function describeMedia(buf,request={}) {
   const data=new DataView(buf);
-  if(request.video){
-    if(!videoHeader(data))throw invalid('未取得完整视频，已跳过封面或播放列表');
-    const ext=data.getUint32(0)===0x1a45dfa3 ? webm(data) : movie(data);
-    const kind=request.motionVideo?'animation':'video';
-    if(request.mediaKinds && !request.mediaKinds.includes(kind))throw invalid('视频种类与本批选择不符，已跳过');
-    return {ext,kind};
-  }
+  if(request.video)return describeVideo(data,request);
   if(videoHeader(data))throw invalid('该地址返回了视频，已跳过图片请求');
   const ext=imageExtension(buf);
   const kind=animated(ext,data)?'animation':'image';

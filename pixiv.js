@@ -16,6 +16,7 @@ async function read(id) {
   const response=await fetch('https://www.pixiv.net/ajax/illust/'+id+'/pages',{
     credentials:'include',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)
   });
+  if(response.status===429)throw Object.assign(Error('请求频繁，请稍后重试'),{status:429,retryAfter:Number(response.headers.get('Retry-After'))*1000});
   if(!response.ok) throw new Error(response.status===429?'请求过多，请稍后重试':'分图清单 HTTP '+response.status);
   const data=await response.json().catch(()=>null);
   if(!data || data.error || !Array.isArray(data.body) || !data.body.length) {

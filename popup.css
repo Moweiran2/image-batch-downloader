@@ -697,3 +697,100 @@ html:not(.show-info) .card:has(.thumb:is([data-state="failed"],[data-state="perm
 #viewerRetry{min-width:100px;background:#fff2;border:1px solid #fff4;color:white;margin-top:6px;--is:16px}
 #viewerLoading{background:#0b111d9c;border:1px solid #ffffff20;padding:10px 16px;border-radius:15px;color:#fff}
 @media(prefers-reduced-motion:reduce){.thumb:not(.playable)[data-state="loading"]::after{opacity:1}}
+
+/* 图库扩展操作与窄侧栏共用同一套主题变量。 */
+#toolsBtn{width:auto;gap:5px;padding-inline:8px;font-weight:600;--is:15px;color:var(--accent);position:relative}
+#toolsBtn.bypass::after{content:"";position:absolute;top:2px;right:0;width:7px;height:7px;background:var(--accent);border-radius:50%}
+html:not(.manager) .head{gap:7px}
+html:not(.manager) .head-actions{gap:4px}
+html:not(.manager) #toolsBtn::before{display:none}
+.side #privacyBtn{display:none}
+html:not(.manager) #managerBtn{padding-inline:8px}
+#toolbox{width:min(404px,calc(100vw - 24px));color:var(--ink);background:var(--paper);border:1px solid var(--line);
+ border-radius:20px;padding:0 17px 16px;max-height:calc(100dvh - 26px);overflow:auto;overscroll-behavior:contain;
+ box-shadow:0 20px 60px #061d2838;margin:auto}
+#toolbox::backdrop{background:#06121965;backdrop-filter:blur(4px)}
+#toolbox .tool-head,#toolbox .tool-line,#runBar,#filterNote,.post-heading{display:flex;align-items:center;justify-content:space-between;gap:7px;min-width:0}
+#toolbox .tool-head{position:sticky;top:0;background:var(--paper);z-index:1;padding:9px 0}
+#toolbox h2{font-size:16px}
+#toolbox section{padding:13px 0;display:grid;gap:9px;border-top:1px solid var(--line)}
+#toolbox :where(button,input,select){font-size:13px;--is:15px}
+#toolbox .tool-line>*{min-width:0}
+#toolbox .tool-line button{padding-inline:8px}
+#toolbox label{display:flex;gap:6px;align-items:center;font-size:13px}
+#toolbox input[type=checkbox]{width:16px;height:16px;accent-color:var(--solid)}
+#toolbox p{color:var(--muted);font-size:12px;line-height:1.6}
+#toolbox .dates>input{width:45%;padding-inline:4px}
+#toolbox button[aria-pressed=true],#toolbox #applyPostFilters{background:var(--tint);color:var(--accent)}
+#toolbox #scanLimit{padding-inline:7px 18px}
+#toolbox .tool-links{display:grid;grid-template-columns:1fr 1fr;gap:5px;border-top:1px solid var(--line);padding-top:12px}
+#toolbox .tool-links button{justify-content:flex-start;gap:9px;background:var(--fog)}
+#toolbox .tool-links button:hover{background:var(--tint)}
+#toolbox .tool-links button::before{color:var(--accent)}
+#runBar,#filterNote,.post-heading{font-size:12px;font-variant-numeric:tabular-nums;padding:4px 7px 4px 10px;background:var(--fog);border-radius:10px;color:var(--muted)}
+#runBar,#filterNote{margin:6px var(--pad) 0}
+#runBar button,#filterNote button,.post-heading button{font-size:12px;height:26px;flex:none;color:var(--accent);padding-inline:7px;--is:14px}
+.post-heading{grid-column:1/-1}
+.post-heading strong,#filterLabel{margin-right:auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html[data-layout=masonry] .post-heading{position:absolute;left:var(--pad);right:var(--pad);top:var(--wall-y)}
+.grade-tag{position:absolute;top:8px;right:8px;color:white;background:#061b2bbd;border-radius:7px;font-size:11px;line-height:21px;
+ padding:0 6px;z-index:1;pointer-events:none;max-width:calc(100% - 48px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thumb:has(.media-tag) .grade-tag{display:none}
+html[lang^="en"]:not(.manager) #managerBtn::before,html[lang^="en"]:not(.manager) #filterBtn::before{display:none}
+html[lang^="en"]:not(.manager) :is(#managerBtn,#toolsBtn){padding-inline:4px}
+html[lang^="en"]:not(.manager) #mediaKinds button{font-size:12px}
+html[lang^="en"]:not(.manager) #mediaKinds button::before{display:none}
+html[lang^="en"] #toolbox .tool-line{flex-wrap:wrap}
+html[lang^="en"] #toolbox .tool-line button::before{display:none}
+html[lang^="en"] #toolbox .tool-line button{font-size:12px}
+html[lang^="en"] #toolbox #scanLimit{font-size:12px}
+html[lang^="en"] .tool-links button{font-size:12px}
+@container list (max-width:420px){
+  html[lang^="en"] .bar-left button::before,html[lang^="en"] .bar #infoBtn{display:none}
+  html[lang^="en"] .bar-left #copyBtn::before{display:block}
+  html[lang^="en"] .bar-left button{font-size:11.5px;padding-inline:3px}
+  html[lang^="en"] #mediaKinds button{padding-inline:2px;gap:3px;font-size:11.5px!important}
+  html[lang^="en"] .post-heading button{font-size:11.5px}
+}
+.thumb:hover .grade-tag{opacity:0}
+#downloadAcross{height:38px;color:var(--accent);background:var(--tint);border-color:transparent}
+@container list (max-width:580px){
+  .foot:has(#downloadAcross:not([hidden])) #stack{display:none}
+  .foot:has(#downloadAcross:not([hidden])) .foot-actions button{min-width:0!important;padding-inline:9px!important;font-size:12px!important}
+}
+html.side,.side body{height:100%;width:100%;min-width:0}
+.side .app{--pad:11px;--gap:8px}
+.side .grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,133px),1fr))}
+.side .head-actions{gap:2px}
+@media(max-width:430px){
+  .side .logo{width:28px;height:28px}
+  .side h1{font-size:16px}
+  .side .head-actions :is(#themeBtn,#optionsBtn){width:26px}
+  .side #managerBtn::before,.side #toolsBtn::before{display:none}
+  .side .action-pair:last-child{padding-left:3px}
+  .side #toolsBtn,.side #managerBtn{padding-inline:5px;font-size:12px}
+  .side .bar-left button{padding-inline:4px}
+  .side .bar-left button::before{display:none}
+  .side .bar-left #copyBtn::before{display:block}
+  .side .selection #stack{display:none}
+  .side #workTools,.side .pager-actions,.side #imageFilters{flex-wrap:wrap}
+  .side #workTools button,.side .pager-actions button{font-size:12px;padding-inline:6px}
+  .side .query{gap:5px}
+  .side .query .source-field::before,.side #filterBtn::before{display:none}
+  .side .query .source-field select{padding-left:6px}
+  .side .query #filterBtn{padding-inline:7px}
+  .side .foot:has(#downloadAcross:not([hidden])),.side .foot:has(#cancelBtn:not([hidden])){flex-direction:column;align-items:stretch}
+  .side .foot-actions button{flex:1;min-width:0;padding-inline:5px}
+  .side .post-heading{flex-wrap:wrap;gap:2px}
+  .side .post-heading strong{flex:1 1 100%}
+  .side .viewer-actions button{padding-inline:5px;font-size:12px;gap:3px;--is:12px}
+}
+@media(max-width:360px){
+  .side .head .logo,.side #infoBtn,.side #optionsBtn,.side #scrollBtn,.side .bar-left .divider{display:none}
+  .side .titles{min-width:0}
+  .side .work-tabs button::before,.side .pager-actions button::before,.side .viewer-actions button::before{display:none}
+  #toolbox{padding-inline:11px}
+  #toolbox .tool-line{flex-wrap:wrap}
+  #toolbox .tool-line button::before{display:none}
+  #toolbox .tool-line button,#toolbox label,#toolbox input,#toolbox select{font-size:12px}
+}

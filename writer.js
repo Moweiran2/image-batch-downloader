@@ -7,7 +7,7 @@ const allowed=/\.(?:png|jpg|webp|avif|gif|bmp|ico|svg|tiff|mp4|mov|webm)$/i;
 
 function partsOf(path){
   const parts=path.split('/');
-  if(parts.length>7||!allowed.test(parts.at(-1))||parts.some(s=>
+  if(parts.length>10||!allowed.test(parts.at(-1))||parts.some(s=>
     !s||s.length>110||s==='.'||s==='..'||/[\\<>:"|?*\x00-\x1f]|[. ]$/.test(s)))throw Error('文件名或相对目录无效');
   return parts;
 }

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "批量图片下载器",
   "short_name": "批量下图",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "分类预览与下载图片、视频和动图，支持 X 网页公开媒体、Pixiv 多页高清原图与跨页勾选。自选保存目录，默认不带 Cookie。",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -11,7 +11,9 @@
     "downloads",
     "storage",
     "declarativeNetRequestWithHostAccess",
-    "offscreen"
+    "offscreen",
+    "sidePanel",
+    "alarms"
   ],
   "host_permissions": [
     "https://www.pixiv.net/*",
@@ -48,5 +50,8 @@
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'"
+  },
+  "side_panel": {
+    "default_path": "popup.html?side=1"
   }
 }

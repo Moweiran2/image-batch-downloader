@@ -1,0 +1,11 @@
+Unmodified browser bundles with local licenses. No CDN or network loading.
+
+mux.js 6.3.0 · Apache-2.0
+https://registry.npmjs.org/mux.js/-/mux.js-6.3.0.tgz
+sha512-/QTkbSAP2+w1nxV+qTcumSDN5PA98P0tjrADijIzQHe85oBK3Akhy9AHlH0ne/GombLMz1rLyvVsmrgRxoPDrQ==
+dist/mux-mp4.min.js SHA256 2c01f04954bf67cfa0bf2294ff82e34df8f9749958a0fe5e5782e46f8be71e87
+
+js-sha256 0.11.1 · MIT
+https://registry.npmjs.org/js-sha256/-/js-sha256-0.11.1.tgz
+sha512-o6WSo/LUvY2uC4j7mO50a2ms7E/EAdbP0swigLV+nzHKTTaYnaLIWJ02VdXrsJX0vGedDESQnLsOekr94ryfjg==
+build/sha256.min.js SHA256 4b53da9acab6a5d4010107be2025002fe1a22da64804dd5200b46895cb899219

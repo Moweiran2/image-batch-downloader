@@ -15,7 +15,7 @@ export function initGalleryLayout({manager,layout,save,refreshPanel}) {
     const pad=parseFloat(style.paddingInlineStart),gutter=parseFloat(style.columnGap);
     const space=grid.clientWidth-pad-parseFloat(style.paddingInlineEnd);
     const preferred=Number(get('sizeSlider').value);
-    const cols=manager?Math.max(1,Math.floor((space+gutter)/(preferred+gutter))):3;
+    const cols=manager?Math.max(1,Math.floor((space+gutter)/(preferred+gutter))):root.classList.contains('side')?Math.max(1,Math.min(4,Math.floor((space+gutter)/(133+gutter)))):3;
     const w=(space+gutter)/cols-gutter;
     const columns=Array(cols).fill(parseFloat(style.paddingTop));
     const first=grid.querySelector('.meta');
@@ -24,6 +24,12 @@ export function initGalleryLayout({manager,layout,save,refreshPanel}) {
     const top=grid.scrollTop;
     let anchorY;
     for(const tile of grid.children){
+      if(tile.classList.contains('post-heading')){
+        const line=Math.max(...columns);
+        tile.style.setProperty('--wall-y',line+'px');
+        columns.fill(line+tile.offsetHeight+gutter);
+        continue;
+      }
       if(!tile.classList.contains('card'))continue;
       const col=columns.indexOf(Math.min(...columns));
       const image=tile.querySelector('.thumb img');
@@ -86,7 +92,7 @@ export function initGalleryLayout({manager,layout,save,refreshPanel}) {
   }
   focus.onclick=()=>compact(!root.classList.contains('focused'));
   document.addEventListener('keydown',event=>{
-    if(event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+    if(document.querySelector('dialog[open]')||event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
       event.repeat || !get('viewer').hidden || !get('taskShade').hidden ||
       event.target.closest?.('input:not([type=checkbox]),textarea,select,[contenteditable]'))return;
     const active=root.classList.contains('focused');

@@ -151,8 +151,18 @@ export function createThumbnails(grid){
     pump();
   }
   function pump(){
-    while(active.size<3&&pending.size){
-      const img=pending.values().next().value;
+    const connection=navigator.connection;
+    const constrained=connection?.saveData||['slow-2g','2g'].includes(connection?.effectiveType);
+    const limit=constrained?1:3;
+    const bounds=grid.getBoundingClientRect();
+    while(active.size<limit&&pending.size){
+      // 滚动后优先载入屏幕内项目，避免挂起的小图挤占全部连接。
+      let img;
+      for(const candidate of pending){
+        img??=candidate;
+        const rect=candidate.getBoundingClientRect();
+        if(rect.bottom>bounds.top&&rect.top<bounds.bottom){img=candidate;break;}
+      }
       pending.delete(img);
       if(!img.isConnected)continue;
       const controller=new AbortController();

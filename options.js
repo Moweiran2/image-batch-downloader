@@ -1,3 +1,4 @@
+import {grantSites} from './permissions.js';
 import {optionalOrigin,pattern,canSignIn} from './network.js';
 /**
  * 设置页逻辑。
@@ -411,7 +412,7 @@ function privacyControls(){
       accessMessage('请输入不含路径、参数或通配符的 HTTPS 站点地址。Pixiv 和其图片域已内置。',true);return;
     }
     try{
-      const granted=await chrome.permissions.request({origins:[pattern(origin)]});
+      const granted=await grantSites({origins:[pattern(origin)]});
       if(!granted)throw Error('未获得该站的访问权限');
       el('siteInput').value='';
       accessMessage('已授权 '+origin+'，媒体仍默认不发送 Cookie');

@@ -29,7 +29,8 @@ async function playerFiles(snapshot,scrollDelay){
     for(const el of document.querySelectorAll('video, [data-testid="videoPlayer"], [data-testid="gifPlayer"], [data-testid="videoComponent"], article, [data-testid="tweet"]')){
       if(result.length>=300)break;
       if(excluded(el))continue;
-      const article=el.closest('article, [data-testid="tweet"]');
+      const article=el.closest('article, [data-testid="tweet"]')||
+        el.closest('[data-testid="mediaGridItem"],[data-testid="cellInnerDiv"]');
       const direct=el.closest('[data-testid="tweetText"]')?null:el.closest('a[href]')?.href;
       const stamp=article?.querySelector('a[href*="/status/"] time')?.closest('a')?.href;
       const link=article?.querySelector('a[href*="/status/"]');
@@ -165,7 +166,8 @@ export function mergeX(scan,extra,quality){
       const groupId=row.id+'|'+(key||pathOf(thumb)||number||pathOf(choice.url));
       let group=groups.get(groupId);
       if(!group){
-        group={id:row.id,key,thumb,index:number,choices:new Map(),motion:false};
+        group={id:row.id,key,thumb,index:number,choices:new Map(),motion:false,
+          authorName:hint.authorName||'',publishedAt:hint.publishedAt||0};
         groups.set(groupId,group);
       }
       group.thumb||=thumb;
@@ -175,7 +177,7 @@ export function mergeX(scan,extra,quality){
       if(!prev||prev.bitrate<choice.bitrate)group.choices.set(choice.url,choice);
     }
   }
-  for(const {id,key,thumb,index,choices,motion} of groups.values()){
+  for(const {id,key,thumb,index,choices,motion,authorName,publishedAt} of groups.values()){
     const found=items.find(entry=>entry.postId===id&&movies(entry)&&
       (choices.has(entry.url)||(key&&mediaKey(entry.url)===key)||
       (!key&&!mediaKey(entry.url)&&thumb&&pathOf(thumb)===pathOf(entry.thumb))));
@@ -198,6 +200,7 @@ export function mergeX(scan,extra,quality){
     const best=variants[0];
     const animation=motion||!!found?.motionVideo;
     const meta={kind:animation?'animation':'video',motionVideo:animation,ext:'mp4',postId:id,
+      authorName:authorName||found?.authorName||'',publishedAt:publishedAt||found?.publishedAt||0,
       mediaIndex:index||found?.mediaIndex||0,from:'video',thumb:thumb||found?.thumb||''};
     if(found){
       Object.assign(found,meta);

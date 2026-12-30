@@ -21,10 +21,10 @@ export async function loginFor(source,privateMode){
 export async function clearActivity(){
   const keys=typeof session.getKeys==='function'?await session.getKeys():Object.keys(await session.get(null));
   if(keys.some(k=>k.startsWith('choice:')))throw Error('请先完成或取消待确认的保存位置');
-  const views=keys.filter(k=>/^(view:|pixiv-picks:|pixiv-overlay:|signedOrigin$|choice-tab:)/.test(k));
+  const views=keys.filter(k=>/^(tool:|governor$|view:|pixiv-picks:|pixiv-overlay:|signedOrigin$|choice-tab:)/.test(k));
   await session.remove(views);
   await removeEntries(['last']);
-  await chrome.storage.local.remove('ui');
+  await chrome.storage.local.remove(['ui','pixivProCheckpoint','pixivWatchV1','artistDraft']);
   await chrome.storage.local.set({clearedAt:crypto.randomUUID()});
   for(const k of views.filter(k=>k.startsWith('pixiv-overlay:'))){
     const tabId=Number(k.slice('pixiv-overlay:'.length));

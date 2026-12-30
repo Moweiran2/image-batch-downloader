@@ -17,6 +17,7 @@
       <p id="siteLabel" class="sub">正在读取当前页面…</p>
     </div>
     <div class="head-actions">
+      <button id="toolsBtn" data-icon="layers" aria-haspopup="dialog" aria-controls="toolbox" aria-label="采集与工具" title="追加采集、X 分组、Pixiv 专区与下载工具">工具</button>
       <button id="managerBtn" class="mini" data-icon="gallery" title="在新标签页展开图库">图库</button>
       <div class="action-pair">
       <button id="scrollBtn" data-icon="scan" aria-label="滚动扫描" title="滚动加载长页并重新扫描"><span>滚动扫描</span></button>
@@ -108,6 +109,11 @@
         </div>
         <div id="artistNotice" role="status" hidden></div>
       </div>
+      <aside id="runBar" hidden>
+        <span id="runLabel" role="status"></span>
+        <button id="runStop" class="mini">停止</button>
+      </aside>
+      <aside id="filterNote" hidden><span id="filterLabel"></span><button class="mini" id="clearPostNote">清除</button></aside>
       <section class="bar" aria-label="选择工具">
         <span id="count" class="count"></span>
         <div class="bar-left">
@@ -159,6 +165,7 @@
         </div>
         <div class="foot-actions">
           <button id="cancelBtn" class="ghost" hidden>取消队列</button>
+          <button id="downloadAcross" class="line" hidden title="下载所有已选项目，包括当前筛选隐藏的项目">下载全部已选</button>
           <button id="downloadBtn" data-icon="download" class="primary" disabled>下载选中</button>
         </div>
       </footer>
@@ -231,6 +238,48 @@
       <p class="help-note" data-icon="info">关闭图库不会中断已提交的下载。</p>
     </aside>
   </div>
+  <dialog id="toolbox" aria-labelledby="toolHeading">
+    <div class="tool-head">
+      <h2 id="toolHeading">采集与工具</h2>
+      <button id="closeTools" class="icon-btn" data-icon="close" aria-label="关闭"></button>
+    </div>
+    <section id="collectTools" aria-label="采集当前页面">
+      <div class="tool-line">
+        <button id="appendScan" class="line" data-icon="plus" title="保留已有媒体，补充当前已加载的项目">追加扫描</button>
+        <select id="scanLimit" aria-label="连续采集上限"><option value="10">10 屏</option><option value="30">30 屏</option><option value="60">60 屏</option></select>
+        <button id="continuous" class="line" data-icon="scan">连续采集</button>
+      </div>
+      <p id="collectHint">从当前滚动位置向下采集，保留已有结果和勾选。</p>
+      <button id="verifyQuality" class="line" data-icon="shield">实测高清候选</button>
+      <p id="verifyHint">比较当前列表前 60 张有多个来源的图片。每张最多读取 3 个文件，以实际像素较大者为首选。</p>
+    </section>
+    <section id="postTools" hidden aria-label="X 帖子">
+      <div class="tool-line"><label><input id="groupPosts" type="checkbox">按帖子分组</label>
+        <button id="postOverlay" class="line" data-icon="download" aria-pressed="false">开启网页悬浮下载</button></div>
+      <p>在作者的媒体页连续采集，或按账号和当地日期筛选已采集的帖子。网页悬浮按钮下载本帖已识别的全部类型。</p>
+      <input id="byAuthor" aria-label="按账号筛选" placeholder="@作者账号" maxlength="16" autocomplete="off" spellcheck="false">
+      <div class="tool-line dates"><input id="since" type="date" aria-label="开始日期"><span>至</span><input id="until" type="date" aria-label="结束日期"></div>
+      <div class="tool-line"><button id="clearPostFilters">清除筛选</button><button id="applyPostFilters" class="line">查看结果</button></div>
+    </section>
+    <section>
+      <div class="tool-line">
+        <label title="仅对下一次成功提交的批次生效"><input id="ignoreHistory" type="checkbox">下次下载忽略历史</label>
+        <button id="sendTools" class="line" data-icon="layers">处理已选</button>
+      </div>
+      <p>将勾选的媒体发送到本地工具，打包、转换格式或检查相似项。</p>
+    </section>
+    <nav class="tool-links" aria-label="更多工具">
+      <button id="sideOpen" data-icon="panel">在侧栏打开</button>
+      <button id="pixivPro" data-icon="gallery">Pixiv 专区</button>
+      <button data-center="tasks" data-icon="tasks">任务中心</button>
+      <button data-center="library" data-icon="folder">素材库</button>
+      <button data-center="links" data-icon="plus">批量导入</button>
+      <button data-center="tools" data-icon="layers">媒体工具</button>
+      <button data-center="history" data-icon="refresh">历史记录</button>
+      <button data-center="settings" data-icon="gear">高级设置</button>
+      <button id="toolSettings" data-icon="gear">基础设置</button>
+    </nav>
+  </dialog>
   <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="媒体预览" hidden>
     <canvas id="aura" width="44" height="32" aria-hidden="true"></canvas>
     <div id="viewerStage" class="viewer-stage">

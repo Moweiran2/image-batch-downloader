@@ -11,6 +11,13 @@ export const DEFAULTS = {
   concurrency: 4,
   retries: 2,
   dedupe: true,
+  historyScope: 'global',
+  catalogDetails: false,
+  naming: '',
+  subfolders: '',
+  maxVideoMiB: 256,
+  adaptive: true,
+  temporarySites: false,
   historyEnabled: false,
   resumeEnabled: false,
   quality: 'hd',
@@ -134,7 +141,33 @@ export function buildFolder(template, site, when = timeParts()) {
 }
 
 /** 生成 downloads API 使用的相对路径：目录 + 文件名 */
-export function buildFilename({ folder, index = 1, total = 1, name, ext, indexPrefix = true }) {
+export function interpolate(format,j){
+  const index=j.index||1;
+  const data={
+    name:sanitizePart(j.name,'image',70).replace(/\.[a-z0-9]{2,5}$/i,''),
+    author:j.userName||j.authorName||j.owner||j.artistId||'unknown',
+    authorId:j.owner||j.artistId||j.authorName||'unknown',
+    title:j.title||j.name, id:j.workId||j.pixivId||j.postId||'media',
+    index:String(index).padStart(Math.max(3,String(j.total||index).length),'0'),
+    page:j.pixivNumber||j.mediaIndex||index, type:j.mediaKind||'image',
+    width:j.actualWidth||j.width||0, height:j.actualHeight||j.height||0,
+    site:siteFromUrl(j.page), ...timeParts(new Date(j.createdAt||Date.now()))
+  };
+  return sanitizePart(String(format).replace(/\{(\w+)\}/g,(_,key)=>
+    Object.hasOwn(data,key)?sanitizePart(data[key],'-',72):'-'),'media',90);
+}
+export function jobFolder(j){
+  const dirs=(j.folder||'').split('/').filter(Boolean);
+  for(const piece of String(j.subfolders||'').split(/[\\/]+/).filter(Boolean).slice(0,3)){
+    if(dirs.length>=9)break;
+    dirs.push(interpolate(piece,j).slice(0,60).replace(/[\uD800-\uDBFF. ]+$/,'')||'media');
+  }
+  return dirs.join('/');
+}
+export function buildFilename(j) {
+  const {index = 1, total = 1, name, ext, indexPrefix = true }=j;
+  const folder=jobFolder(j);
+  if(j.naming)return joinPath(folder,interpolate(j.naming,j)+'.'+(normalizeExt(ext)||'jpg'));
   const pad = Math.max(3, String(total || index || 1).length);
   const prefix = indexPrefix ? `${String(index).padStart(pad, '0')}-` : '';
   // 名字里可能已经带了扩展名（alt 文本、原始文件名），去掉后再拼，避免 "001-a.jpg.jpg"
@@ -171,6 +204,12 @@ export async function loadSettings() {
   s.concurrency = clampInt(s.concurrency, 1, 8, 4);
   s.autoScrollDelay = clampInt(s.autoScrollDelay, 60, 2000, 240);
   s.maxItems = clampInt(s.maxItems, 50, 3000, 800);
+  for(const k of ['naming','subfolders'])s[k]=typeof s[k]==='string'?s[k].trim().slice(0,120):'';
+  s.maxVideoMiB=clampInt(s.maxVideoMiB,32,2048,256);
+  s.adaptive=s.adaptive!==false;
+  s.catalogDetails=s.catalogDetails===true;
+  s.temporarySites=s.temporarySites===true;
+  if(!['folder','smart','global'].includes(s.historyScope))s.historyScope='global';
   s.retries = clampInt(s.retries, 0, 3, 2);
   s.dedupe = !!s.dedupe;
   if (!['hd', 'strict', 'current', 'all'].includes(s.quality)) s.quality = 'hd';

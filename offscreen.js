@@ -1,10 +1,10 @@
+import {fetchVideo,manageTransfers} from './transfer.js';
 import {imagePolicy} from './network.js';
 import {writeImage} from './writer.js';
 import {describeMedia,videoHeader,invalid,probeImageKind} from './media-format.js';
 
 // 文件先检查，再建立仅限扩展使用的 Blob 地址。不对外部地址直接执行下载。
 const IMAGE_LIMIT = 64 * 1024 * 1024;
-const VIDEO_LIMIT = 256 * 1024 * 1024;
 const held = new Map();
 const types = {
   jpg:'image/jpeg', png:'image/png', webp:'image/webp', avif:'image/avif',
@@ -66,8 +66,8 @@ async function readMedia(resp, controller, expected, media, progress) {
   const mime = resp.headers.get('content-type') || '';
   if (/html|json|mpegurl|dash\+xml/i.test(mime)) throw invalid('该地址返回了网页、接口数据或播放列表');
   if (!media.video && /^video\//i.test(mime))throw invalid('请在视频或动图中打开该内容');
-  const limit=media.video ? VIDEO_LIMIT : IMAGE_LIMIT;
-  const tooLarge=()=>invalid(media.video?'视频超过 256 MiB':'图片超过 64 MiB');
+  const limit=IMAGE_LIMIT;
+  const tooLarge=()=>invalid('图片超过 64 MiB');
   if (+resp.headers.get('content-length') > limit) throw tooLarge();
   if (!resp.body) throw invalid('媒体内容为空');
   const reader = resp.body.getReader();
@@ -139,7 +139,11 @@ async function readMedia(resp, controller, expected, media, progress) {
 }
 
 function release(url) {
-  if (held.delete(url)) URL.revokeObjectURL(url);
+  const item=held.get(url);
+  if(!item)return;
+  held.delete(url);
+  URL.revokeObjectURL(url);
+  item.release?.();
 }
 // Worker 异常退出后也释放无人认领的对象。
 setInterval(() => {
@@ -189,19 +193,23 @@ async function fetchMedia({url,expected,source,authorized,media={}},controller) 
   }
 }
 
-// 下载与主动大图预览共享一个视频处理名额，避免同时分配多个大型缓冲区。
-const videoQueue=[];
-let videoRunning=false;
-async function drainVideo(){
-  if(videoRunning)return;
-  videoRunning=true;
+async function video(msg,controller){
+  const {blob,release,...result}=await fetchVideo(msg,controller.signal);
+  if(!result.ok)return result;
   try{
-    while(videoQueue.length)await videoQueue.shift()();
-  }finally{videoRunning=false;}
+    const url=URL.createObjectURL(blob);
+    held.set(url,{time:Date.now(),blob,release});
+    return {...result,url};
+  }catch(e){release();throw e;}
 }
+
 chrome.runtime.onMessage.addListener((msg,sender,reply) => {
   if (sender.id !== chrome.runtime.id || msg?.target !== 'offscreen') return false;
   if(sender.url!==chrome.runtime.getURL('background.js') || sender.tab)return false;
+  if(msg.type==='purge-transfer'||msg.type==='transfer-stats'){
+    manageTransfers(msg).then(reply,()=>reply({ok:false,error:'无法读取或清理视频临时文件'}));
+    return true;
+  }
   if(msg.type==='write-image'){
     writeImage(msg.job,held.get(msg.url)?.blob).then(reply);
     return true;
@@ -215,27 +223,11 @@ chrome.runtime.onMessage.addListener((msg,sender,reply) => {
     const controller=new AbortController();
     if(msg.id)requests.set(msg.id,controller);
     const run=async()=>{
-      try{return await fetchMedia(msg,controller);}
+      try{return await (msg.media?.video?video(msg,controller):fetchMedia(msg,controller));}
       catch{return {ok:false,error:'媒体读取失败',retryable:true};}
       finally{if(msg.id)requests.delete(msg.id);}
     };
-    if(msg.media?.video){
-      // 在前一段视频下载结束之前也能取消尚未启动的预览，及时归还预览名额。
-      const start=async()=>{
-        controller.signal.removeEventListener('abort',cancelQueued);
-        reply(await run());
-      };
-      function cancelQueued(){
-        const i=videoQueue.indexOf(start);
-        if(i<0)return;
-        videoQueue.splice(i,1);
-        requests.delete(msg.id);
-        reply({ok:false,cancelled:true});
-      }
-      if(msg.id)controller.signal.addEventListener('abort',cancelQueued,{once:true});
-      videoQueue.push(start);
-      drainVideo();
-    }else run().then(reply);
+    run().then(reply);
     return true;
   }
   return false;

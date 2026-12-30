@@ -1,0 +1,33 @@
+body{font-size:14px;background:radial-gradient(ellipse 45% 80vh at -10% 10%,color-mix(in srgb,var(--selected) 10%,transparent),transparent),var(--bg);background-attachment:fixed}
+.shell{width:min(1140px,94%);margin:auto;display:grid;grid-template-columns:215px minmax(0,1fr);gap:clamp(25px,5vw,80px)}
+aside{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;align-self:start;gap:28px;padding:32px 0}
+.brand,aside a,header,.actions,.inline,label,.row{display:flex;align-items:center;gap:10px}
+.brand{padding:0 8px;font-size:17px}.brand small{display:block;font-size:12px;color:var(--muted)}
+nav{display:grid;gap:4px}aside a{text-decoration:none;color:var(--muted);padding:12px 14px;border-radius:13px;gap:13px;font-weight:550}
+aside a:hover{background:var(--paper)}nav a[aria-current]{background:var(--tint);color:var(--accent)}
+aside>a{margin-top:auto}main{padding:29px 0 60px}
+header,.inline,.field{justify-content:space-between}header{margin-bottom:22px}h1{font-size:26px;letter-spacing:-.6px}h2{font-size:17px}
+.card{border:1px solid var(--line);border-radius:21px;box-shadow:var(--shadow);background:var(--paper);padding:23px 26px;margin-bottom:17px}
+.card>*+*,.actions{margin-top:16px}.actions{flex-wrap:wrap;margin-bottom:14px}p,.muted,#statsCache{color:var(--muted);line-height:1.75;font-size:13px;overflow-wrap:anywhere}
+button,.pick{background:var(--paper);border:1px solid var(--border);border-radius:11px;padding:0 13px;min-height:36px;height:auto}
+.pick{cursor:pointer}.pick:hover{background:var(--tint)}.pick input{width:1px;position:absolute;opacity:0}
+.pick:focus-within{box-shadow:var(--focus)}
+select,input:not([type=checkbox],[type=file]),textarea,output{padding:8px 12px;background:var(--input);border:1px solid var(--border);border-radius:10px;max-width:100%;color:inherit}
+input[type=number]{width:90px}input[type=checkbox]{width:16px;height:16px;accent-color:var(--solid)}
+.field input:not([type=number]){width:min(72%,510px)}textarea{width:100%;resize:vertical;font:14px/1.6 Consolas,monospace}
+output{display:block;overflow-wrap:anywhere;background:var(--fog);color:var(--accent)}
+.dashboard{background:linear-gradient(130deg,var(--tint),var(--paper) 68%)}.dashboard strong{font-size:17px}
+progress{display:block;width:100%;appearance:none;height:7px}progress::-webkit-progress-bar{background:var(--soft);border-radius:5px}
+progress::-webkit-progress-value{background:var(--selected);border-radius:5px;transition:width .25s}
+.stats{display:grid;grid-template-columns:repeat(5,1fr)}.stats strong{display:block;font-size:26px;font-weight:650}
+.row{border-top:1px solid var(--line);padding:13px 0}.grow{min-width:0;flex:1;overflow-wrap:anywhere}.row b{font-weight:550}
+.row small{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.tag{display:inline-block;padding:4px 10px;background:var(--soft);border-radius:8px;font-size:12px;white-space:nowrap}
+.good{color:var(--good);background:var(--ok-bg)}.bad,.warn{background:var(--bad-bg);color:var(--bad)}.warn{padding:11px 16px;border-radius:12px;margin-bottom:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:12px}
+.tile{display:block;position:relative;overflow:hidden;min-width:0;border-radius:15px;border:1px solid var(--line);background:var(--paper);padding-bottom:10px;cursor:pointer}
+.tile:has(:checked){outline:2px solid var(--accent)}
+.tile input{position:absolute;top:7px;left:7px;z-index:1}.tile img,.tile video{display:block;aspect-ratio:4/3;width:100%;object-fit:contain;background:var(--soft);margin-bottom:8px}
+.tile span,.tile small{display:block;margin:1px 10px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.tile small{color:var(--muted)}
+.toast{position:fixed;bottom:30px}#log{white-space:pre-wrap}#tokens button{font-size:12px}
+@media(max-width:800px){.shell{display:block}aside{position:static;height:auto;padding:15px 0 0;gap:10px}aside>a{position:absolute;right:3%;top:15px}nav{display:flex;overflow:auto}nav a{white-space:nowrap;padding:10px}main{padding-top:16px}.card{padding:16px}.stats strong{font-size:20px}.inline,.row,.field{flex-wrap:wrap}header{margin-bottom:14px}.row .grow{min-width:100px}.field input:not([type=number]){width:100%}}

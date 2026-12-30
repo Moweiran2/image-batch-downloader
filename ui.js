@@ -58,3 +58,5 @@ for(const button of document.querySelectorAll('[data-theme]')){
 document.getElementById('themeBtn')?.addEventListener('click',()=>setTheme(
   document.documentElement.dataset.scheme==='dark'?'light':'dark'
 ));
+
+chrome.storage.local.get('language').then(p=>{if(p.language==='en')return import('./i18n.js');}).catch(()=>{});

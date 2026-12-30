@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Pixiv 工作台 · 媒体下载</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="pixiv-pro.css">
+<script src="ui.js" defer></script>
+<script type="module" src="pixiv-pro.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap flex">
+    <img src="icons/icon48.png" width="36" height="36" alt="">
+    <h1>Pixiv 工作台</h1>
+    <span id="place" class="muted grow"></span>
+    <button id="watch" class="line" data-icon="refresh">新作提醒<span id="unread" hidden></span></button>
+    <button id="themeBtn" class="icon-btn" data-icon="moon" aria-label="切换主题"></button>
+    <button id="settings" class="icon-btn" data-icon="gear" title="打开下载设置" aria-label="打开下载设置"></button>
+  </div>
+</header>
+<main class="wrap">
+  <section class="panel sources" aria-label="读取作品">
+    <nav class="flex" id="sources" aria-label="来源">
+      <button data-source="users">画师</button><button data-source="search">搜索</button>
+      <button data-source="bookmarks">收藏夹</button><button data-source="following">关注动态</button>
+      <button data-source="ranking">排行榜</button><button data-source="artworks">作品编号</button>
+      <button data-source="novel">小说编号</button>
+    </nav>
+    <form class="flex" id="query" autocomplete="off">
+      <input class="grow" name="q" id="q" placeholder="画师编号或 Pixiv 个人主页链接" aria-label="编号、链接或搜索词" maxlength="12000">
+      <div class="flex" id="bookmarks" hidden>
+        <input name="tag" placeholder="收藏标签（可选）" aria-label="收藏标签" maxlength="120">
+        <select name="rest" aria-label="公开范围"><option value="show">公开收藏</option><option value="hide">本人的非公开收藏</option></select>
+      </div>
+      <div class="flex" id="ranking" hidden>
+        <select name="mode" aria-label="榜单"><option value="daily">日榜</option><option value="weekly">周榜</option><option value="monthly">月榜</option><option value="rookie">新人榜</option><option value="original">原创榜</option></select>
+        <input type="date" name="day" aria-label="榜单日期" title="留空读取最新一期">
+      </div>
+      <span class="grow muted" id="following" hidden>仅查看你已关注账号的最新投稿</span>
+      <label class="flex">从第 <input id="start" value="1" type="number" min="1" max="10000" required> 页</label>
+      <select id="span" aria-label="翻页范围"><option value="1">读取 1 页</option><option value="5">连续 5 页</option><option value="20">连续 20 页</option><option value="0">读到末页</option></select>
+      <button class="primary" id="scan" type="submit" data-icon="search">读取作品</button>
+    </form>
+    <div class="flex tools">
+      <p class="grow muted" id="hint"></p>
+      <button id="save" data-icon="folder" title="保存本机断点">保存断点</button>
+      <button id="restore" data-icon="restore" disabled>恢复</button>
+      <button id="forget" title="移除本机断点" hidden>删除断点</button>
+    </div>
+  </section>
+
+  <div class="columns">
+    <aside>
+      <details class="panel" open>
+        <summary><span data-icon="filter"> 筛选作品</span></summary>
+        <form id="filters" autocomplete="off">
+          <label>关键词<input name="text" placeholder="标题、作者或编号" maxlength="100"></label>
+          <label>包含标签<input name="include" placeholder="空格分隔，需全部匹配" maxlength="150"></label>
+          <label>排除标签<input name="exclude" placeholder="空格分隔，任一即排除" maxlength="150"></label>
+          <div class="pair">
+            <label>作品类型<select name="kind">
+              <option value="">全部</option><option value="illust">插画</option><option value="manga">漫画</option>
+              <option value="ugoira">动图</option><option value="novel">小说</option>
+            </select></label>
+            <label>AI 标记<select name="ai"><option value="">不限</option><option value="1">非 AI</option><option value="2">AI 生成</option></select></label>
+          </div>
+          <div class="pair">
+            <label>画幅<select name="shape"><option value="">全部</option><option value="landscape">横版</option><option value="portrait">竖版</option><option value="square">方形</option></select></label>
+            <label>最低收藏<input name="hearts" type="number" min="0" placeholder="不限"></label>
+          </div>
+          <div class="pair">
+            <label>最小宽度<input type="number" min="1" name="w" placeholder="像素"></label>
+            <label>最小高度<input type="number" min="1" name="h" placeholder="像素"></label>
+          </div>
+          <div class="pair">
+            <label>最少页数<input type="number" name="min" min="1" placeholder="不限"></label>
+            <label>最多页数<input type="number" name="max" min="1" placeholder="不限"></label>
+          </div>
+          <label>发布开始日期<input type="date" name="after"></label>
+          <label>发布截止日期<input type="date" name="before"></label>
+          <button type="reset" class="line" data-icon="reset">重置筛选</button>
+        </form>
+      </details>
+    </aside>
+    <section class="results">
+      <div class="flex top">
+        <h2 class="grow" id="range">作品清单</h2>
+        <button id="fresh" class="line" data-icon="refresh">查新</button>
+        <button id="next" class="line" data-icon="right">继续翻页</button>
+        <button id="clear" class="icon-btn" data-icon="clear" title="清空当前清单" aria-label="清空当前清单"></button>
+      </div>
+      <div class="flex tools selection">
+        <strong class="grow" id="tally">共 0 件</strong>
+        <button data-icon="all" id="all">全选匹配</button>
+        <button id="invert">反选</button>
+        <button id="none">取消全选</button>
+        <select id="sort" aria-label="排序">
+          <option value="default">来源顺序</option><option value="date">最新发布</option><option value="bookmarks">收藏最多</option>
+          <option value="pages">页数最多</option><option value="size">像素最高</option>
+        </select>
+      </div>
+      <div id="unknown" class="flex" hidden>
+        <span class="grow"></span>
+        <button id="enrich" class="line">补全资料</button>
+      </div>
+      <div id="empty">
+        <svg width="148" height="108" viewBox="0 0 148 108" fill="none" aria-hidden="true">
+          <rect x="37" y="9" width="91" height="68" rx="13" fill="var(--tint)" transform="rotate(11 37 9)"/>
+          <g transform="rotate(-7 71 61)">
+            <rect x="19" y="23" width="97" height="73" rx="14" fill="var(--paper)" stroke="var(--edge)" stroke-width="1.5"/>
+            <rect x="25" y="29" width="85" height="61" rx="10" fill="var(--tint)"/>
+            <circle cx="48" cy="47" r="7" fill="var(--accent)" opacity=".5"/>
+            <path d="M25 79L55 58L73 74L86 63L110 79Q110 90 100 90H35Q25 90 25 79Z" fill="var(--edge)"/>
+            <path d="M33 90L87 52L110 69V80Q110 90 100 90Z" fill="var(--accent)" opacity=".8"/>
+          </g>
+        </svg>
+        <h2>从喜欢的作品开始</h2>
+        <p>选择来源并读取作品。插画和漫画默认保存全部原图。</p>
+      </div>
+      <div id="grid"></div>
+      <div id="pages" class="flex" hidden>
+        <button id="prev" class="line" data-icon="left">上一屏</button><span></span><button id="more" class="line" data-icon="right">下一屏</button>
+      </div>
+    </section>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <div class="flex feed">
+      <span class="indicator"></span>
+      <span id="status" role="status" class="grow">只在操作时读取 Pixiv。清单默认随标签页关闭而清除。</span>
+      <button id="stop" class="line" hidden>停止</button>
+    </div>
+    <div class="flex">
+      <div class="grow"><strong id="picked">已选 0 件</strong><small class="muted" id="breakdown"></small></div>
+      <select id="format" aria-label="动图导出格式">
+        <option value="zip">动图 · 原始 ZIP + 时间表</option>
+        <option value="webp">动图 · 动态 WebP</option>
+        <option value="gif">动图 · GIF</option>
+        <option value="apng">动图 · APNG</option>
+        <option value="webm">动图 · WebM</option>
+        <option value="frames">动图 · 逐帧 + 时间表</option>
+      </select>
+      <button id="meta" class="line" data-icon="copy">导出清单</button>
+      <button id="download" class="primary" data-icon="download">下载选中</button>
+    </div>
+  </div>
+</footer>
+<dialog id="watcher">
+  <div class="flex">
+    <h2 class="grow">画师新作提醒</h2>
+    <button class="icon-btn dismiss" aria-label="关闭" data-icon="close"></button>
+  </div>
+  <p>添加后，浏览器会定期匿名检查画师公开作品。仅在本机保存编号、检查周期和提醒状态。可随时退订，开启无痕模式将清空订阅和断点。</p>
+  <div class="flex">
+    <input id="artist" class="grow" placeholder="画师编号或个人主页链接" aria-label="订阅画师" autocomplete="off">
+    <select id="period" aria-label="检查周期"><option value="1">每天</option><option value="7">每周</option></select>
+    <button id="subscribe" class="primary">订阅</button>
+  </div>
+  <div id="artists"></div>
+  <div class="flex"><span class="grow muted" id="watchNote" role="status"></span><button id="check" class="line" data-icon="refresh">立即检查</button></div>
+</dialog>
+<dialog id="viewer">
+  <div class="flex">
+    <h2 id="caption" class="grow"></h2>
+    <button class="icon-btn dismiss" aria-label="关闭预览" data-icon="close"></button>
+  </div>
+  <div id="stage"></div>
+  <div class="flex" id="controls">
+    <button id="left" class="icon-btn" data-icon="left" aria-label="上一页"></button>
+    <span id="index"></span>
+    <button id="right" class="icon-btn" data-icon="right" aria-label="下一页"></button>
+    <span class="grow"></span>
+    <button id="original" class="line">查看原图</button>
+    <button id="single" class="primary" data-icon="download">下载本页</button>
+  </div>
+  <p id="details"></p>
+</dialog>
+<dialog id="exporter">
+  <h2>导出所选作品资料</h2>
+  <p>文件包含作品编号、链接、标题、作者、标签、日期、尺寸与可用的收藏数。未知字段留空。请妥善保管个人收藏清单。</p>
+  <div class="flex"><button class="dismiss">取消</button><span class="grow"></span><button class="line" data-export="csv">CSV 表格</button><button class="primary" data-export="json">JSON 清单</button></div>
+</dialog>
+</body>
+</html>

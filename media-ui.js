@@ -93,16 +93,34 @@ export function stopVideo(){
   release(url);
 }
 window.addEventListener('pagehide',stopVideo);
-export async function showVideo(item,pageUrl,{ready,failed,signal}){
+export async function showVideo(item,pageUrl,{ready,failed,signal,strict=false}){
   const token=++videoRequest;
-  const response=await requestPreview({url:item.url,pageUrl,large:true,
-    kind:item.kind,motionVideo:!!item.motionVideo},signal);
-  if(token!==videoRequest)return release(response?.url);
+  item.previewBackup=false;
+  const choices=[item.url];
+  if(!strict&&!item.stream){
+    // 只有主文件明确不可用或网络超时时才使用同源备选。预览降级绝不覆盖下载地址。
+    for(const url of item.alternatives||[]){
+      if(choices.length>=2)break;
+      if(new URL(url).origin===new URL(item.url).origin&&!choices.includes(url))choices.push(url);
+    }
+  }
+  let response;
+  for(const url of choices){
+    response=await requestPreview({url,pageUrl,large:true,stream:item.stream,
+      kind:item.kind,motionVideo:!!item.motionVideo},signal);
+    if(token!==videoRequest||signal.aborted)return release(response?.url);
+    if(response?.ok){
+      item.previewBackup=url!==item.url;
+      break;
+    }
+    if(!navigator.onLine||response?.permission||response?.retryAfter||[401,403,429].includes(response?.status)||
+      (!response?.retryable&&![404,410].includes(response?.status)))break;
+  }
   if(!response?.ok)return failed(failureText(response));
   player.onloadedmetadata=()=>{
     if(token!==videoRequest)return;
     player.hidden=false;
-    item.ext=response.ext;
+    if(!item.previewBackup)item.ext=response.ext;
     item.naturalWidth=player.videoWidth;
     item.naturalHeight=player.videoHeight;
     ready();
@@ -113,6 +131,7 @@ export async function showVideo(item,pageUrl,{ready,failed,signal}){
     stopVideo();
     failed('当前浏览器无法播放此视频。');
   };
+  player.playbackRate=1;
   player.loop=player.muted=!!item.motionVideo;
   player.src=response.url;
 }

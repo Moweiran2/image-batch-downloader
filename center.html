@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>下载中心 · 批量图片下载器</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="center.css">
+</head>
+<body>
+<div class="shell">
+<aside>
+<div class="brand"><img alt="" src="icons/icon128.png" width="46" height="46"><div><strong>媒体下载</strong><small>v1.8.0</small></div></div>
+<nav>
+<a href="#tasks" data-icon="tasks">任务中心</a>
+<a href="#history" data-icon="layers">下载历史</a>
+<a href="#links" data-icon="link">批量导入</a>
+<a href="#library" data-icon="folder">本地图库</a>
+<a href="#tools" data-icon="scanImage">媒体工具</a>
+<a href="pixiv-pro.html" data-icon="external">Pixiv 工作台</a>
+<a href="#settings" data-icon="gear">高级设置</a>
+</nav>
+<a href="options.html" data-icon="shield">偏好与隐私</a>
+</aside>
+<main>
+<header><h1 id="heading"></h1><button data-icon="sun" id="themeBtn" aria-label="切换主题"></button></header>
+<section id="tasks" hidden>
+<div class="card dashboard">
+<div class="inline"><strong id="phase"></strong><span class="muted" id="speed"></span></div>
+<progress id="bar" max="1" value="0"></progress>
+<div class="stats" id="stats"></div></div>
+<div class="actions"><button class="primary" data-icon="stop" id="pause">暂停队列</button>
+<button id="retry" data-icon="refresh">重试失败项</button><button id="upgrade">补下原图</button>
+<button id="cancel">取消排队</button><button id="clear">清空任务</button></div>
+<div id="issue" class="warn" hidden></div>
+<div class="card"><div class="inline"><h2>本次任务明细</h2><button id="export" data-icon="download">导出报告</button></div>
+<div class="actions"><select aria-label="状态" id="state"><option value="">全部状态</option><option value="pending">未完成</option><option value="done">已保存</option><option value="failed">失败</option><option value="fallback">已回退</option><option value="duplicate">已去重</option><option value="cancelled">已取消</option></select>
+<input type="search" id="find" placeholder="名称或作品编号" aria-label="查找任务"><span id="coverage" class="muted"></span></div>
+<div id="jobs"></div><button id="moreTasks" hidden>显示更多</button></div>
+</section>
+<section id="history" hidden>
+<div class="card"><div class="inline"><h2>本机成功记录</h2><button id="reload" data-icon="refresh">刷新</button></div>
+<p id="historyHint"></p><div class="actions"><input id="artist" type="search" placeholder="站点、作者或作品编号" aria-label="筛选历史"><select id="category" aria-label="类别"><option value="">全部类型</option><option value="image">图片</option><option value="animation">动图</option><option value="video">视频</option></select>
+<button id="forget">移除筛选结果</button></div>
+<div id="historyStats" class="muted"></div><div id="records"></div><button id="moreHistory" hidden>显示更多</button></div>
+</section>
+<section id="links" hidden>
+<div class="card"><h2>粘贴网址或载入文本</h2>
+<p>每行一个 HTTPS 媒体直链，或 Pixiv 作品页。单次最多 500 行，自动去重。导入的直链不使用临时登录授权。请只处理有权保存的内容。</p>
+<textarea id="urls" rows="9" spellcheck="false" placeholder="https://www.pixiv.net/artworks/…&#10;https://example.org/photo.jpg" aria-label="网址"></textarea>
+<div class="actions"><label class="pick">选择文本<input type="file" accept=".txt" id="textFile"></label>
+<button id="check" data-icon="check">检查链接</button><button id="empty">清空</button></div>
+<div id="analysis" class="muted"></div>
+<div class="actions"><button class="primary" data-icon="download" id="importLinks" disabled>授权并加入队列</button><label><input type="checkbox" id="force">忽略下载历史</label></div>
+<p>作品页会自动展开所有静态分图。每批询问位置时，请分别确认各来源的保存位置。带签名参数的链接可能在站点失效。</p></div>
+</section>
+<section id="library" hidden>
+<div class="card"><h2>查看已下载的文件</h2><p>只读扫描选中的目录，最多显示 3,000 个媒体文件。文件内容和目录清单保留在当前页面，关闭后释放。相似图仅供人工核对。</p>
+<div class="actions"><button class="primary" id="openLibrary" data-icon="folder">选择文件夹</button>
+<input type="search" id="fileSearch" placeholder="文件名或子目录" aria-label="查找文件">
+<select id="sort" aria-label="排序"><option value="time">最近修改</option><option value="size">文件大小</option><option value="name">文件名称</option></select>
+<button id="compare">检查相似图片</button><button id="allFiles">全部文件</button></div>
+<div class="actions"><button id="allLocal">全选结果</button><button id="useFiles" data-icon="right">送至媒体工具</button><span id="libStats" class="muted"></span></div>
+</div>
+<div class="tiles" id="files"></div><button id="moreFiles" hidden>显示更多</button>
+</section>
+<section id="tools" hidden>
+<div class="card"><h2>打包与转格式</h2>
+<p>从图库勾选或打开本机文件。原文件保持不变。转换只接受静态图片，JPEG 透明区域填白。选择原格式时可直接打包视频和动图。</p>
+<div class="actions"><label class="pick">选择本机文件<input id="sources" type="file" multiple accept="image/*,video/*"></label><span id="inputs"></span></div>
+<div class="actions">
+<label>输出<select id="format"><option value="">保留原格式</option><option value="image/png">PNG</option><option value="image/jpeg">JPEG</option><option value="image/webp">WebP</option></select></label>
+<label>质量<input type="number" value="92" min="1" max="100" id="quality">%</label>
+<label>每包上限<select id="part"><option>64</option><option selected>128</option><option>256</option><option>512</option></select> MiB</label></div>
+<p>生成多个独立 ZIP，每个都能直接解压。超过单包上限的文件单独另存。请保持本页开启至处理结束。</p>
+<div class="actions"><button id="zip" class="primary" data-icon="download">分包导出 ZIP</button><button id="convert">逐个另存</button><button id="similar">检查相似图片</button><button id="stop" disabled>停止</button></div>
+<progress id="toolProgress" hidden></progress><p id="log" role="status"></p></div>
+<div class="tiles" id="matches"></div>
+</section>
+<section id="settings" hidden>
+<div class="card"><h2>命名规则</h2>
+<label class="field">追加子目录<input id="subfolders" placeholder="例如 {author}/{id}" maxlength="120"></label>
+<label class="field">文件名模板<input id="naming" placeholder="留空沿用原命名，例如 {id}_p{page}_{title}" maxlength="120"></label>
+<p>扩展名自动匹配。可用变量如下，点击即可插入。</p><div id="tokens" class="actions"></div>
+<output id="sample"></output></div>
+<div class="card"><h2>传输与本机记录</h2>
+<label class="field">跨批次去重<select id="historyScope"><option value="global">全局匹配</option><option value="folder">按保存目录区分</option><option value="smart">按目录并检查文件是否存在</option></select></label>
+<p>请先在偏好设置开启下载历史。按目录记录需要保存授权目录的引用。检查缺失文件还记录相对文件名或浏览器下载编号，无法确认存在时会重新下载。不同策略的历史分别计算。</p>
+<label><input type="checkbox" id="catalogDetails">另存站点、作者、作品编号、类型和尺寸以便检索</label>
+<p>关闭后停止添加这些信息。删除已有信息请到偏好设置清除历史。</p>
+<label class="field">单个视频上限（MiB）<input type="number" id="maxVideoMiB" min="32" max="2048"></label>
+<label><input type="checkbox" id="adaptive">弱网自动降低并发，稳定后逐步恢复</label>
+<div class="actions"><span id="statsCache"></span><button id="purge">清除传输缓存与续传片段</button></div></div>
+<div class="card"><h2>站点与界面</h2>
+<label><input type="checkbox" id="temporarySites">新授予的可选站点权限仅保留到下次浏览器启动</label>
+<p>仅适用于下方具体的 HTTPS 域名。浏览器后台常驻时，可手动结束临时授权。Pixiv 基础权限由扩展声明。</p>
+<div id="sites"></div><button id="expire">结束临时授权</button>
+<label class="field">界面语言<select id="language"><option value="zh">简体中文</option><option value="en">English</option></select></label>
+<div class="actions"><button id="apply" data-icon="check" class="primary">保存高级设置</button><button id="backup">导出偏好</button><label class="pick">导入偏好<input type="file" accept=".json" id="load"></label></div>
+<p>导出范围为通用界面、扫描、下载与命名选项。排除目录授权、站点、登录状态、历史、订阅、队列和隐私开关。命名规则中的自填文字会包含在文件中。</p></div>
+</section>
+</main></div>
+<div id="toast" class="toast" hidden role="status"></div>
+<script type="module" src="ui.js"></script>
+<script type="module" src="center.js"></script>
+</body></html>
