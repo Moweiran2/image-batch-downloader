@@ -11,6 +11,8 @@ export const DEFAULTS = {
   concurrency: 4,
   retries: 2,
   dedupe: true,
+  historyEnabled: false,
+  resumeEnabled: false,
   quality: 'hd',
   folderTemplate: '批量图片/{site}/{date}',
   indexPrefix: true,
@@ -148,17 +150,22 @@ function clampInt(value, min, max, fallback) {
   return Math.min(max, Math.max(min, n));
 }
 
+// 只有本机显式开启才记录历史或未完成任务。旧版同步配置中的同名键不能启用这两项。
+const localSwitches=['historyEnabled','resumeEnabled'];
+const legacyDefaults={...DEFAULTS};
+for(const key of localSwitches)delete legacyDefaults[key];
+
 /** 读取设置并对越界值做兜底 */
 export async function loadSettings() {
-  let stored = {};
+  let stored={},local={};
   try {
-    const {preferences}=await chrome.storage.local.get('preferences');
-    // 兼容旧版本。只读旧配置，各项新设置只写入本机。
-    stored=preferences||await chrome.storage.sync.get(DEFAULTS);
-  } catch (err) {
-    stored = { ...DEFAULTS };
+    local=await chrome.storage.local.get(['preferences',...localSwitches]);
+    stored=local.preferences||await chrome.storage.sync.get(legacyDefaults);
+  } catch {
+    // 存储暂不可用时只采用已读到的本机开关，其他设置使用默认值。
   }
   const s = { ...DEFAULTS, ...stored };
+  for(const key of localSwitches)s[key]=local[key]===true;
   s.minWidth = clampInt(s.minWidth, 0, 10000, 0);
   s.minHeight = clampInt(s.minHeight, 0, 10000, 0);
   s.concurrency = clampInt(s.concurrency, 1, 8, 4);
@@ -166,7 +173,7 @@ export async function loadSettings() {
   s.maxItems = clampInt(s.maxItems, 50, 3000, 800);
   s.retries = clampInt(s.retries, 0, 3, 2);
   s.dedupe = !!s.dedupe;
-  if (!['hd', 'current', 'all'].includes(s.quality)) s.quality = 'hd';
+  if (!['hd', 'strict', 'current', 'all'].includes(s.quality)) s.quality = 'hd';
   s.indexPrefix = !!s.indexPrefix;
   s.includeBackgrounds = !!s.includeBackgrounds;
   s.includeDataUrls = !!s.includeDataUrls;
@@ -175,10 +182,15 @@ export async function loadSettings() {
   return s;
 }
 
-export async function saveSettings(patch) {
-  const cur = await loadSettings();
-  const next = { ...cur, ...patch };
-  await chrome.storage.local.set({preferences:next});
+export async function saveSettings(patch={}) {
+  const preferences={...await loadSettings(),...patch};
+  const data={preferences};
+  for(const key of localSwitches){
+    delete preferences[key];
+    // 仅更新明确提供的开关，避免修改并发数等设置时覆盖其他页面的隐私选择。
+    if(Object.hasOwn(patch,key))data[key]=patch[key]===true;
+  }
+  await chrome.storage.local.set(data);
   return loadSettings();
 }
 

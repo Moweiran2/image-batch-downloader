@@ -36,6 +36,23 @@ async function probeKind(resp) {
   return probeImageKind(new DataView(bytes.buffer,0,n))||{ok:false};
 }
 
+// 统计量只发送给本扩展后台。没有可用的总长度时仅显示速度。
+function transferMeter(id,resp){
+  if(!id)return null;
+  const total=resp.headers.has('content-encoding')?0:Number(resp.headers.get('content-length'))||0;
+  let last=performance.now(),baseline=0;
+  return bytes=>{
+    const now=performance.now(),ms=now-last;
+    if(ms<350)return;
+    const speed=Math.round(1000*(bytes-baseline)/ms);
+    last=now;baseline=bytes;
+    chrome.runtime.sendMessage({type:'transfer-progress',id,bytes,total,speed}).catch(()=>{});
+  };
+}
+for(const event of ['online','offline'])window.addEventListener(event,()=>{
+  chrome.runtime.sendMessage({type:'network-change'}).catch(()=>{});
+});
+
 async function readMedia(resp, controller, expected, media, progress) {
   if (!resp.ok) {
     const header=resp.headers.get('retry-after');
@@ -54,6 +71,7 @@ async function readMedia(resp, controller, expected, media, progress) {
   if (+resp.headers.get('content-length') > limit) throw tooLarge();
   if (!resp.body) throw invalid('媒体内容为空');
   const reader = resp.body.getReader();
+  const report=transferMeter(media.transfer,resp);
   const chunks = [];
   const header=new Uint8Array(128);
   let n = 0;
@@ -70,6 +88,7 @@ async function readMedia(resp, controller, expected, media, progress) {
     }
     progress();
     n += value.byteLength;
+    report?.(n);
     chunks.push(value);
   }
   if (!n) throw invalid('媒体内容为空');
@@ -78,8 +97,10 @@ async function readMedia(resp, controller, expected, media, progress) {
   chunks.length = 0;
   const buf = await file.arrayBuffer();
   const {ext,kind} = describeMedia(buf,media);
-  if (expected && (media.video || ['tiff','svg'].includes(ext))) throw invalid('无法校验原图像素，跳过保存');
+  const measure=!!(expected||media.measure);
+  if ((expected||media.minWidth||media.minHeight) && (media.video || ['tiff','svg'].includes(ext))) throw invalid('无法校验原图像素，跳过保存');
   const blob = file.slice(0,file.size,types[ext]);
+  let width=0,height=0;
   const url = URL.createObjectURL(blob);
   try {
     if (!media.video && ext !== 'tiff' && ext !== 'svg') {
@@ -87,11 +108,14 @@ async function readMedia(resp, controller, expected, media, progress) {
       let timeout;
       try {
         const bitmap=await Promise.race([
-          expected ? createImageBitmap(blob) : createImageBitmap(blob,{resizeWidth:1,resizeHeight:1}),
+          measure ? createImageBitmap(blob) : createImageBitmap(blob,{resizeWidth:1,resizeHeight:1}),
           new Promise((_,reject)=>{ timeout=setTimeout(()=>reject(new Error('解码超时')),10000); })
         ]);
-        const {width,height}=bitmap;
+        if(measure){width=bitmap.width;height=bitmap.height;}
         bitmap.close();
+        if(width<(media.minWidth||0)||height<(media.minHeight||0)){
+          throw invalid('文件实际尺寸 '+width+'×'+height+' 低于最低要求 '+(media.minWidth||0)+'×'+(media.minHeight||0)+'，未保存');
+        }
         if (expected && (width!==expected.width || height!==expected.height)) {
           throw invalid('原图尺寸不符，应为 '+expected.width+'×'+expected.height+'，实际 '+width+'×'+height);
         }
@@ -107,7 +131,7 @@ async function readMedia(resp, controller, expected, media, progress) {
       digest = Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');
     }
     held.set(url,{time:Date.now(),blob});
-    return {ok:true, url, ext, kind, digest, bytes:n};
+    return {ok:true, url, ext, kind, digest, bytes:n,width,height};
   } catch (e) {
     URL.revokeObjectURL(url);
     throw e;

@@ -49,8 +49,20 @@ function stampVersion() {
   }
 }
 
+function explainQuality() {
+  el('qualityNote').textContent={
+    hd:'优先取高清文件。普通网页和 X 可能改用较小的备用文件，Pixiv 作品仍会校验原图。',
+    strict:'禁止降级。Pixiv 校验原图像素，X 使用原图和已知最高画质视频。普通网页只尝试首选地址，无法保证网站已公开原图。',
+    current:'优先保存网页正在显示的版本，可能是预览图或缩略图。',
+    all:'列出页面公开的不同分辨率，便于自行选择。'
+  }[el('quality').value]||'';
+}
+
+const recordKeys=['historyEnabled','resumeEnabled'];
 function fill(s) {
   el('quality').value = s.quality;
+  explainQuality();
+  for(const key of recordKeys)el(key).checked=s[key]===true;
   el('dedupe').checked = s.dedupe;
   el('retries').value = s.retries;
   el('concurrency').value = s.concurrency;
@@ -71,6 +83,11 @@ function collect() {
   return {
     quality: el('quality').value,
     dedupe: el('dedupe').checked,
+    // 无痕下载始终跳过记录功能，保存其他设置时保留普通模式的独立偏好。
+    ...(!place.privateMode&&{
+      historyEnabled: el('historyEnabled').checked,
+      resumeEnabled: el('resumeEnabled').checked,
+    }),
     retries: clamp(el('retries').value, 0, 3, 2),
     concurrency: clamp(el('concurrency').value, 1, 8, 4),
     folderTemplate: folderTemplate || DEFAULTS.folderTemplate,
@@ -98,6 +115,7 @@ async function onSave(event) {
     paintPlace();
     fill(await loadSettings());
     updatePreview();
+    refreshRecordStats();
     setStatus('已保存', 'ok');
     toast('设置已保存');
   } catch (err) {
@@ -121,6 +139,7 @@ async function onReset() {
     paintPlace();
     fill(await loadSettings());
     updatePreview();
+    refreshRecordStats();
     setStatus('已恢复默认设置', 'ok');
     toast('已恢复默认设置');
   } catch (err) {
@@ -186,6 +205,7 @@ function updateSteppers(){
   });
 }
 function setupControls(){
+  el('quality').onchange=explainQuality;
   for(const row of document.querySelectorAll('.stepper')){
     const field=row.querySelector('input');
     field.addEventListener('input',updateSteppers);
@@ -239,6 +259,11 @@ async function paintPlace(){
   }[place.mode];
   el('directoryBox').hidden=el('useTemplateRow').hidden=isBrowser;
   el('privateMode').checked=!!place.privateMode;
+  for(const key of recordKeys)el(key).disabled=!!place.privateMode;
+  el('recordMode').textContent=place.privateMode?'无痕时暂停':'仅普通模式';
+  el('recordNote').textContent=place.privateMode
+    ?'无痕任务不读取或写入下载历史，也不保存恢复记录。下方显示普通模式的偏好和记录数量。'
+    :'两项默认关闭。关闭开关并保存会清除相应记录，恢复默认将清除两项记录。';
   el('useTemplate').checked=place.useTemplate;
   el('namedPixiv').checked=place.namedPixiv;
   el('folderName').textContent=handle?(fixed?'':'上次使用 · ')+handle.name:(fixed?'未选择文件夹':'下载时选择');
@@ -338,7 +363,42 @@ async function renderGrants(){
     box.append(row);
   }
 }
+let statsRequest=0;
+async function refreshRecordStats(){
+  const ticket=++statsRequest;
+  const stats=await chrome.runtime.sendMessage({type:'storage-stats'}).catch(()=>null);
+  if(ticket!==statsRequest)return;
+  for(const key of ['historyCount','recoveryCount']){
+    const n=stats?.[key];
+    el(key).textContent=stats?.ok&&Number.isSafeInteger(n)&&n>=0?String(n):'—';
+  }
+}
 function privacyControls(){
+  refreshRecordStats();
+  window.addEventListener('focus',refreshRecordStats);
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area!=='local')return;
+    for(const key of recordKeys)if(changes[key])el(key).checked=changes[key].newValue===true;
+    if(changes.clearedAt||recordKeys.some(key=>changes[key]))refreshRecordStats();
+  });
+  el('clearHistory').onclick=async()=>{
+    const button=el('clearHistory'),label=el('recordMessage');
+    button.disabled=true;
+    label.hidden=true;
+    try{
+      const result=await chrome.runtime.sendMessage({type:'clear-history'});
+      if(!result?.ok)throw Error(result?.error||'下载历史清理未完成');
+      await refreshRecordStats();
+      label.textContent='已清除下载历史，已下载文件和恢复记录均保留。';
+      label.classList.remove('bad');
+    }catch(e){
+      label.textContent=e.message;
+      label.classList.add('bad');
+    }finally{
+      label.hidden=false;
+      button.disabled=false;
+    }
+  };
   el('privateMode').onchange=()=>{
     place=effectivePlace({...place,privateMode:el('privateMode').checked});
     paintPlace();renderGrants();toast('请点「保存设置」使更改生效');
@@ -365,6 +425,8 @@ function privacyControls(){
       if(!r?.ok)throw Error(r?.error||'清理未完成');
       last=remember=null;forget=false;
       paintPlace();await renderGrants();
+      el('recordMessage').hidden=true;
+      refreshRecordStats();
       accessMessage('使用记录已清理。已下载文件和固定目录设置均已保留。');
       toast('使用记录已清理');
     }catch(e){accessMessage(e.message,true);toast(e.message,'error');}

@@ -13,7 +13,7 @@
     <aside>
       <div class="brand">
         <img src="icons/icon128.png" alt="">
-        <div><strong>批量图片下载器</strong><span>v<span id="appVersion">1.6.3</span></span></div>
+        <div><strong>批量图片下载器</strong><span>v<span id="appVersion">1.7.0</span></span></div>
       </div>
       <nav aria-label="设置分区">
         <a href="#appearance" aria-current="location"><i aria-hidden="true" data-icon="sun"></i>外观</a>
@@ -132,13 +132,13 @@
         <section id="scan">
           <h2 data-icon="scanImage">媒体扫描</h2>
           <div class="row">
-            <div class="caption"><label for="quality">媒体来源</label><p>在 Pixiv 搜索或画师页选择「优先高清」，即可跨页勾选并下载整部原图。</p></div>
-            <label class="select-field"><select id="quality" aria-label="媒体来源">
-              <option value="hd">优先高清</option><option value="current">当前显示优先</option><option value="all">列出各分辨率</option>
+            <div class="caption"><label for="quality">媒体来源</label><p id="qualityNote" aria-live="polite">优先取高清文件。普通网页和 X 可能改用较小的备用文件。</p></div>
+            <label class="select-field"><select id="quality" aria-label="媒体来源" aria-describedby="qualityNote">
+              <option value="hd">优先高清</option><option value="strict">仅原图</option><option value="current">当前显示优先</option><option value="all">列出各分辨率</option>
             </select></label>
           </div>
           <div class="row">
-            <div class="caption"><strong>默认最小尺寸</strong><p>宽度和高度以像素为单位，填 0 表示不限。</p></div>
+            <div class="caption"><strong>默认最小尺寸</strong><p>宽度和高度以像素为单位，填 0 表示不限。选择「仅原图」时，保存前还会核对普通网页和 X 图片的实际尺寸。</p></div>
             <div class="inline">
               <label>宽 <input id="minWidth" type="number" min="0" max="10000" step="50"></label>
               <span>×</span><label>高 <input id="minHeight" type="number" min="0" max="10000" step="50"></label>
@@ -176,8 +176,37 @@
             <p>使用独立目录。原来使用 Edge 默认目录时会切换到每批选择。提交后清除该列表的勾选并退出网页勾选。完成后清理任务明细，不记住本批新目录，失败需重新勾选。下载文件和网站访问记录仍保留。</p></div>
             <input type="checkbox" role="switch" id="privateMode">
           </div>
+          <div id="localRecords" role="group" aria-labelledby="recordTitle">
+            <div class="record-heading">
+              <h3 id="recordTitle">本机下载记录</h3>
+              <span id="recordMode">仅普通模式</span>
+            </div>
+            <p id="recordNote">两项默认关闭。关闭开关并保存会清除相应记录，恢复默认将清除两项记录。</p>
+            <div class="row">
+              <div class="caption">
+                <label for="historyEnabled">跨批次跳过已下载项</label>
+                <p id="historyNote">本机只记成功项的摘要和时间。文件移动或删除后仍会跳过，需要重下时可清除历史。</p>
+              </div>
+              <input type="checkbox" id="historyEnabled" role="switch" aria-describedby="historyNote recordNote">
+            </div>
+            <div class="row">
+              <div class="caption">
+                <label for="resumeEnabled">重启后恢复未完成任务</label>
+                <p id="resumeNote">在本机保留必要的媒体直链、来源站点、文件命名和目录关联，7 天后过期。重启后需手动继续，未完成的文件从头下载。</p>
+              </div>
+              <input type="checkbox" id="resumeEnabled" role="switch" aria-describedby="resumeNote recordNote">
+            </div>
+            <div class="record-footer">
+              <div id="recordStats" role="status">
+                <span>下载历史 <b id="historyCount">—</b> 项</span>
+                <span>恢复记录 <b id="recoveryCount">—</b> 项</span>
+              </div>
+              <button id="clearHistory" type="button" class="line" title="只清除成功记录，保留已下载文件和恢复记录">清除下载历史</button>
+            </div>
+            <p id="recordMessage" role="status" hidden></p>
+          </div>
           <div class="row">
-            <div class="caption"><strong>清理使用记录</strong><p>清空已打开的图库、扩展内的任务、跨页勾选、图库筛选、上次目录和临时登录授权。保留固定目录、浏览器历史和已下载文件。</p></div>
+            <div class="caption"><strong>清理使用记录</strong><p>清空下载历史、恢复记录、已打开的图库、任务、跨页勾选、筛选、上次目录和临时登录授权。保留固定目录、浏览器历史和已下载文件。</p></div>
             <button type="button" class="line" id="wipe">立即清理</button>
           </div>
           <div class="sites">
@@ -189,13 +218,22 @@
             <details><summary>媒体登录和隐私说明</summary>
               <p>普通网站授权不等于允许携带 Cookie。仅对确实需要登录的普通网站，可单独允许一个 HTTPS 来源在本次会话中使用同源登录状态。无痕下载不启用这一例外。Pixiv、X 和相应的媒体域名不允许设置此例外。</p>
               <p>浏览器管理的站点权限可以在上方撤销。扩展不会保存 Cookie 值，不提供统计或上传服务。网页勾选状态可能被当前网站观察，敏感内容建议使用独立图库。</p>
-              <p>设置仅在本机保存。任务和跨页选择使用会话存储，登录状态仍由网站和浏览器管理。清理本机记录无法抹除服务器日志。使用新标签页打开链接时，浏览器可能使用登录状态。</p>
+              <p>设置仅在本机保存。跨页选择保留到会话结束。无痕任务不查询或写入下载历史，也不保存恢复记录，普通模式的已有记录会保留。登录状态由网站和浏览器管理。清理本机记录无法抹除服务器日志。使用新标签页打开链接时，浏览器可能使用登录状态。</p>
             </details>
           </div>
         </section>
       </form>
       <section id="help">
         <h2 data-icon="info">帮助与权限</h2>
+        <details><summary>「仅原图」如何保障画质？</summary>
+          <p>Pixiv 在「仅原图」和「优先高清」下都按作品分图清单核对原图像素。X 在「仅原图」下只请求原图和已知最高画质的完整视频，失败时不会改用小图或较低码率文件。</p>
+          <p>普通网页只能尝试页面提供的首选地址，无法保证网站未公开的原图可用。可以设置最低宽高，在「仅原图」模式下按实际像素把关。</p>
+        </details>
+        <details><summary>如何补下新作品或恢复中断的下载？</summary>
+          <p>先在「隐私与安全」开启「跨批次跳过已下载项」并保存。此后再下载同一画师的作品时，插件会跳过已有成功记录的项目。旧版本下载的文件不会自动导入。本批内容去重由「下载与保存」单独控制。</p>
+          <p>如果希望关闭浏览器后继续下载，提前开启「重启后恢复未完成任务」并保存。重开浏览器后，在同一配置、同一扩展 ID 的任务栏手动继续，必要时重新授权目录。无法恢复的项目请在来源网页重新选择。</p>
+          <p>恢复记录排除带未知查询参数或签名的链接，也不会保存临时登录授权。建议在共享电脑上保持这两项关闭。无痕下载暂停使用这两项功能。</p>
+        </details>
         <details><summary>如何把图片保存到其他磁盘？</summary>
           <p>在「保存位置」选择「固定文件夹」，点「浏览」选择文件夹，允许写入后点「保存设置」。需要经常换位置时可选「每批选择」，发起下载后会打开本批的确认页。选择和目录授权只保存在当前浏览器配置中。</p>
           <p>选择独立位置后，请在图库的任务栏查看完成数和失败原因。直接写入的文件不会出现在 Edge 下载历史里。浏览器可能要求再次授权，点「重试」按提示操作。取消不会改存到其他目录。清除记忆并保存不会删除任何图片。</p>
@@ -206,10 +244,10 @@
         </details>
         <details><summary>怎样下载 X 网页中的媒体？</summary>
           <p>先打开 X 帖子或时间线，等播放器加载后点扩展图标。遇到授权提示，点「启用 X 媒体」允许访问 pbs.twimg.com 和 video.twimg.com。若弹窗关闭，可重新打开。无需提供账号或 Cookie。</p>
-          <p>「优先高清」选择原图或高码率 MP4。X 上标记为 GIF 的循环短片归入动图，保留 MP4 格式。看不到视频时，可在原帖加载播放器后重新扫描。只支持能取得完整文件的媒体，无法保存纯分片直播和加密视频。</p>
+          <p>「优先高清」优先请求原图或高码率 MP4。只接受首选画质时，请选择「仅原图」。X 上标记为 GIF 的循环短片归入动图，保留 MP4 格式。看不到视频时，可在原帖加载播放器后重新扫描。只支持能取得完整文件的媒体，无法保存纯分片直播和加密视频。</p>
         </details>
         <details><summary>如何在 Pixiv 上跨页选择作品？</summary>
-          <p>在搜索或画师主页选择「优先高清」。点击「自动翻页」载入后续页面，或选择「网页勾选」直接点封面。跨页选择会在同一来源标签页的相同搜索条件或同一画师范围内保留。</p>
+          <p>在搜索或画师主页选择「优先高清」或「仅原图」。点击「自动翻页」载入后续页面，或选择「网页勾选」直接点封面。跨页选择会在同一来源标签页的相同搜索条件或同一画师范围内保留。</p>
           <p>「下载全部原图」保存已选作品的全部静态原图。「下载画师全部」直接提交该画师全部可访问静态作品，包含未勾选的作品。请在下载前确认可用空间。</p>
         </details>
         <details><summary>为什么有些媒体无法下载？</summary>
@@ -218,7 +256,7 @@
         <details><summary>扩展如何使用权限和存储？</summary>
           <p>当前标签页和脚本权限用于读取指定页面及其框架的媒体。在 Pixiv 开启网页勾选后，插件可在同一标签页的相同列表中恢复勾选按钮。</p>
           <p>预览和下载会请求媒体服务器。只对扩展自身读取具体地址的请求临时设置来源。后台文档检查文件并暂存数据，下载权限用于将文件写入下载目录。</p>
-          <p>下载、扫描、主题和界面偏好保存在本机，图库搜索词不会长期保存。队列和跨页选择使用会话存储。</p>
+          <p>下载、扫描、主题和界面偏好保存在本机，图库搜索词不会长期保存。队列和跨页选择使用会话存储。只有主动开启相应选项后，才会在本机另外保留下载历史或恢复记录。</p>
         </details>
       </section>
       <footer>请只下载有权保存的内容，并遵守目标网站的使用规则。</footer>

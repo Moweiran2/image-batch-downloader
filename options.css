@@ -226,3 +226,25 @@ footer{padding:6px 0 28px;text-align:center;font-size:12px}
 #privacy #accessMessage.bad{color:#da443f}
 #privacy details{margin-top:15px}
 @media(max-width:480px){.site-entry,.grant-entry{flex-wrap:wrap}.grant-entry strong{flex-basis:100%}#privacy .protection{align-items:flex-start;padding:13px;gap:10px}#privacy .protection i{--is:20px;width:34px;height:34px}.site-entry button{padding:7px 11px}}
+
+/* 本机记录只显示计数。收窄窗口时允许按钮折到下一行。 */
+#localRecords{border-radius:14px;background:var(--fog);border:1px solid var(--line);padding:15px 17px;scroll-margin-top:12px}
+.record-heading,.record-footer,#recordStats{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.record-heading h3{font-size:15px;font-weight:650}
+#recordMode{font-size:12px;font-weight:550;padding:3px 9px;color:var(--accent);background:var(--tint);border-radius:18px}
+#localRecords .row{padding:14px 0}
+#localRecords .caption label{font-size:14px}
+#localRecords input:disabled{opacity:.52;cursor:not-allowed}
+#localRecords .row:has(:disabled) label{color:var(--muted);cursor:not-allowed}
+.record-footer{justify-content:space-between;padding-top:12px;border-top:1px solid var(--line)}
+#recordStats{font-size:12px;color:var(--muted);gap:5px 15px}
+#recordStats b{color:var(--ink);font-variant-numeric:tabular-nums;font-size:14px;font-weight:600}
+#recordStats span{white-space:nowrap}
+#clearHistory{height:32px;font-size:12px;padding:0 11px}
+#privacy #recordMessage{color:var(--accent);margin-top:8px}
+#privacy #recordMessage.bad{color:var(--bad)}
+@media(max-width:570px){
+  #localRecords{padding:13px}
+  #localRecords .row{align-items:flex-start}
+  #localRecords p{font-size:12px}
+}

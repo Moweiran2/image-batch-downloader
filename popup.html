@@ -49,7 +49,9 @@
               <kbd aria-hidden="true">/</kbd>
             </label>
             <label class="select-field source-field" data-icon="layers"><select id="quality" title="切换后重新扫描" aria-label="媒体来源">
-        <option value="hd">优先高清</option><option value="current">当前显示</option><option value="all">各分辨率</option>
+        <option value="hd">优先高清</option>
+        <option value="strict" title="只用首选地址，失败不降级">仅原图</option>
+        <option value="current">当前显示</option><option value="all">各分辨率</option>
       </select></label>
             <button id="filterBtn" class="line" data-icon="filter" aria-label="筛选和排序" aria-controls="imageFilters" aria-expanded="false">筛选</button>
           </div>
@@ -139,8 +141,15 @@
       </div>
       <div id="compact" class="compact" hidden>
         <progress id="quickBar" aria-label="下载进度" max="1" value="0"></progress>
-        <span id="quickProgress"></span>
-        <button class="mini" id="quickRetry" hidden>重试失败项</button>
+        <div class="compact-info">
+          <span id="quickProgress"></span>
+          <span id="quickTransfer" hidden></span>
+        </div>
+        <div class="compact-actions">
+          <button type="button" id="quickOptions" data-icon="gear" aria-label="下载记录与恢复设置"></button>
+          <button type="button" class="mini" id="quickRetry" hidden>重试失败项</button>
+          <button type="button" class="mini queue-toggle" id="quickPause" hidden>暂停</button>
+        </div>
       </div>
       <footer class="foot">
         <div class="selection">
@@ -175,6 +184,10 @@
         </div>
         <progress id="progress" aria-label="下载队列进度" value="0" max="1"></progress>
       </div>
+      <div class="queue-controls" id="queueControls" hidden>
+        <span id="transferStatus"></span>
+        <button type="button" class="mini queue-toggle" id="pauseQueue">暂停队列</button>
+      </div>
       <div class="metrics">
         <div>等待中<b id="queued">0</b></div>
         <div>进行中<b id="running">0</b></div>
@@ -183,11 +196,22 @@
         <div>失败<b id="failed">0</b></div>
         <div>已取消<b id="cancelled">0</b></div>
       </div>
-      <p id="statusNote"></p>
+      <div class="queue-info">
+        <p id="statusNote"></p>
+        <button type="button" id="queueOptions" data-icon="gear" title="打开下载记录与恢复设置">下载记录与恢复</button>
+      </div>
       <div class="task-heading" id="failureHeading" hidden>
         <h3>未完成</h3><button class="mini" id="retryBtn">重试失败项</button>
       </div>
       <div id="failures"></div>
+      <section id="fallbackReport" hidden>
+        <div class="task-heading">
+          <h3 id="fallbackTitle">已用备用文件</h3>
+          <button type="button" class="mini" id="retryOriginals">全部补下</button>
+        </div>
+        <p>只重试首选地址，成功后另存，保留已下载的备用文件。</p>
+        <div id="fallbackList"></div>
+      </section>
       <details id="workReport" hidden open><summary>按作品查看</summary><div id="workProgress"></div></details>
       <div id="liveList"></div>
       <section id="contact" aria-label="已选预览" hidden>
@@ -204,7 +228,7 @@
         <div class="parts-help">作品内翻页<span><kbd>↑</kbd> <kbd>↓</kbd></span></div>
         <div>关闭预览<kbd>Esc</kbd></div>
       </section>
-      <p class="help-note" data-icon="info">关闭图库后，已提交的下载会在后台继续。</p>
+      <p class="help-note" data-icon="info">关闭图库不会中断已提交的下载。</p>
     </aside>
   </div>
   <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="媒体预览" hidden>

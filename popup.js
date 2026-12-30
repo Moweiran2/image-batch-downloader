@@ -124,6 +124,11 @@ function notice(){
       message(note,'查看公开嵌入页',()=>openOriginal('https://platform.twitter.com/embed/Tweet.html?id='+id));
     }else message(note);
   }else if(page.unsupportedVideoCount)message('跳过 '+page.unsupportedVideoCount+' 个没有完整文件直链的播放器。');
+  else if(el('quality').value==='strict'&&state.raw.length)message(strictHint());
+}
+function strictHint(){
+  if(workMode()||state.page?.artwork)return '按作品清单校验每页原图，缺页将标记为失败。';
+  return xPage(state.page?.url)?'只取 X 原图和可用的最高画质视频，失败不降级。':'只用首选地址，图片保存前校验最低尺寸。';
 }
 async function probeAnimations(){
   const queue=state.raw.filter(uncertain);
@@ -253,6 +258,7 @@ function keepLayout(patch){
 }
 function togglePanel(open){
   el('tasks').hidden=!open;
+  el('compact').hidden=open||!state.showCompact;
   el('taskToggle').setAttribute('aria-expanded',String(open));
   el('taskShade').hidden=!open||!narrow.matches;
   document.querySelector('.collection').inert=!el('taskShade').hidden;
@@ -284,16 +290,20 @@ async function refreshLocation(){
   state.location=place;
   state.settings.folderTemplate=settings.folderTemplate;
   updatePath();notice();
+  lastStatus='';
+  pollStatus();
 }
 function paintStatus(s,finished){
   const busy=s.pending||s.artist?.reading;
-  const kind=busy?'busy':s.failed||s.warning?'error':s.cancelled?'partial':s.total?'done':'idle';
+  const waiting=s.paused||s.recovered||(s.pending&&s.offline);
+  const kind=waiting?'waiting':busy?'busy':s.failed||s.warning?'error':s.cancelled?'partial':s.total?'done':'idle';
   const text={idle:'下载进度',busy:'正在下载',error:'有未完成的任务',partial:'本轮已结束',done:'下载完成'};
   el('tasks').dataset.status=kind;
-  el('tasks').classList.toggle('reading',!!(s.unresolved||s.artist?.reading));
-  el('ringIcon').dataset.icon=({done:'check',error:'info',partial:'stop'})[kind]||'download';
+  el('tasks').classList.toggle('reading',!waiting&&!!(s.unresolved||s.artist?.reading));
+  el('ringIcon').dataset.icon=({done:'check',error:'info',partial:'stop',waiting:'pause'})[kind]||'download';
   el('arc').setAttribute('stroke-dashoffset',s.total?String(100-100*finished/s.total):'100');
-  el('taskState').textContent=s.artist?.reading?'正在读取画师清单':s.unresolved?'正在解析作品':text[kind];
+  el('taskState').textContent=waiting?queueLabel(s):s.artist?.reading?'正在读取画师清单':s.unresolved?'正在解析作品':
+    allFromHistory(s)?'全部已下过':text[kind];
   const badge=el('taskBadge');
   badge.hidden=!s.pending && !s.failed;
   badge.textContent=String(s.pending||s.failed);
@@ -302,7 +312,7 @@ function paintStatus(s,finished){
   el('done').classList.toggle('nonzero',!!s.done);
   const quick=el('quickBar');
   quick.max=s.total||1;
-  if(s.unresolved)quick.removeAttribute('value');
+  if(s.unresolved&&!waiting)quick.removeAttribute('value');
   else quick.value=finished;
   quick.style.setProperty('--bar',kind==='error'?'var(--bad)':kind==='done'?'var(--good)':'var(--solid)');
 }
@@ -414,14 +424,20 @@ async function openManager(auto=false) {
 }
 function allowed(item) { return /^https?:/i.test(item.url); }
 async function taskAction(type,id) {
+  if(state.queueAction)return;
+  state.queueAction=true;
   try {
     const result=await chrome.runtime.sendMessage({type,id});
     if (!result?.ok) throw new Error(result?.error || '操作失败');
     if(result.choosing)return toast('请在新标签页确认本批保存位置');
     if(type==='retry') toast('已重新排队 '+result.count+' 项','ok');
+    if(type==='retry-original')toast('已提交 '+result.count+' 项，仅重试首选文件','ok');
+    if(type==='pause-queue')toast('已暂停队列，正在处理的文件会继续保存。','ok');
+    if(type==='resume-queue')toast(navigator.onLine?'队列已继续。':'队列已继续，联网后开始下载。','ok');
     if(type==='cancel') toast('已取消 '+result.count+' 个等待任务','ok');
-    pollStatus();
+    await pollStatus();
   } catch(e) { toast(e.message,'error'); }
+  finally {state.queueAction=false;}
 }
 function workMode(){ return !!state.page?.workList; }
 function chooseTab(view){
@@ -439,6 +455,7 @@ function showWorkControls(active) {
   updateFit();updatePath();
   el('copyBtn').title=active?'复制所选作品链接':'复制所选媒体链接';
   el('quality').querySelector('option[value=hd]').textContent=active?'整部原图':'优先高清';
+  el('quality').title=el('quality').value==='strict'?strictHint():'切换后重新扫描';
   document.querySelector('h1').textContent=active?'作品集':manager?'媒体图库':'媒体下载';
   el('scrollBtn').title=active?'滚动当前页面，补充已加载作品':'滚动扫描';
 }
@@ -548,7 +565,7 @@ async function downloadAuthor(){
     const result=await chrome.runtime.sendMessage({type:'download-author',pageUrl:state.page.url,tabId:state.tab.id});
     if(!result?.ok)throw Error(result?.error||'清单读取失败');
     if(result.choosing)return toast('请在新标签页确认画师作品的保存位置');
-    toast(result.message+'，每部保存全部原图','ok',5000);
+    toast(result.message+'，每部逐页核对原图','ok',5000);
   }catch(e){toast(e.message,'error',5500);}
   finally {
     state.artistSending=false;
@@ -587,6 +604,9 @@ function bindEvents() {
   el('managerBtn').onclick=openManager;
   el('quality').onchange=()=>rescan(false);
   el('quickRetry').onclick=el('retryBtn').onclick=()=>taskAction('retry');
+  el('quickPause').onclick=el('pauseQueue').onclick=()=>taskAction(state.queuePaused?'resume-queue':'pause-queue');
+  el('retryOriginals').onclick=()=>taskAction('retry-original');
+  el('quickOptions').onclick=el('queueOptions').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('options.html#localRecords')});
   el('clearJobs').onclick=()=>taskAction('clear');
   el('cancelBtn').onclick=()=>taskAction(state.artistReading?'stop-author':'cancel');
   el('copyBtn').onclick=async()=>{
@@ -705,7 +725,8 @@ async function rescan(withScroll) {
       scrollDelay: settings.autoScrollDelay,
       includeBackgrounds: settings.includeBackgrounds,
       includeDataUrls: settings.includeDataUrls,
-      maxItems: settings.maxItems, quality:el('quality').value,
+      // 严格模式和优先高清使用同一套候选，提交时再由后台禁用降级并复核像素。
+      maxItems: settings.maxItems, quality:el('quality').value==='strict'?'hd':el('quality').value,
     };
 
     const listPage=opts.quality==='hd' && /^https:\/\/www\.pixiv\.net\/(?:[a-z-]+\/)?(?:tags\/|users\/\d+|search\.php)/i.test(tab.url);
@@ -1032,11 +1053,31 @@ async function loadTile(img,item,thumb,attempt,signal){
 async function pixivLarge(img,item,request,owner=item) {
   const loading=el('viewerLoading');
   loading.hidden=false;
-  const current=()=>img.dataset.request===request && viewerItem()===owner;
-  for (const url of new Set([item.url,item.preview].filter(Boolean))) {
-    const {ok}=await loadImage(img,item,url,{request,large:true,signal:viewerRequest.signal});
-    if (!current()) return;
-    if (!ok) continue;
+  const signal=viewerRequest.signal;
+  const current=()=>!signal.aborted&&img.dataset.request===request&&viewerItem()===owner;
+  const strict=el('quality').value==='strict';
+  const sources=strict?[item.url]:new Set([item.url,item.preview].filter(Boolean));
+  let last;
+  loading.textContent='正在加载原图…';
+  for(const url of sources){
+    last=await loadImage(img,item,url,{request,large:true,signal});
+    if(!current())return;
+    if(url===item.url&&!last.ok&&last.retryable&&last.status!==429&&!last.retryAfter&&navigator.onLine){
+      loading.textContent='正在重试原图…';
+      await new Promise(resolve=>setTimeout(resolve,850));
+      if(!current())return;
+      last=await loadImage(img,item,url,{request,large:true,signal});
+      if(!current())return;
+    }
+    if(!last.ok){
+      if(last.status===429||last.retryAfter)break;
+      continue;
+    }
+    if(strict&&(img.naturalWidth!==item.width||img.naturalHeight!==item.height)){
+      img.removeAttribute('src');
+      last={error:'图片像素与作品清单不符，未使用预览图',retryable:false};
+      break;
+    }
     loading.hidden=true;
     img.hidden=false;
     const exact=url===item.url && img.naturalWidth===item.width && img.naturalHeight===item.height;
@@ -1047,6 +1088,7 @@ async function pixivLarge(img,item,request,owner=item) {
   }
   if (!current()) return;
   loading.hidden=true;
+  el('viewerFallback').querySelector('span').textContent=failureText(last);
   el('viewerFallback').hidden=false;
 }
 function chooseRange(item,on,shift) {
@@ -1677,12 +1719,14 @@ async function downloadItems(chosen) {
       kind:item.kind||'image',motionVideo:!!item.motionVideo,
       url: item.url,
       name: item.name || basenameFromUrl(item.url),
+      postId:item.postId,mediaIndex:item.mediaIndex,hd:!!item.hd,ext:item.ext,number:item.number,
       alternatives:item.alternatives,
       original:!!item.original, width:item.width, height:item.height,
     }));
     const pageUrl = (state.page && state.page.url) || (state.tab && state.tab.url) || '';
     const resp = await chrome.runtime.sendMessage({
       type: 'enqueue',tabId:state.tab.id,mediaKinds:picker.selected,
+      quality:el('quality').value,minWidth:parseNum(el('minW').value),minHeight:parseNum(el('minH').value),
       items,
       site: siteFromUrl(state.page && state.page.url ? state.page.url : pageUrl),
       pageUrl,
@@ -1692,7 +1736,7 @@ async function downloadItems(chosen) {
 
     if(resp.choosing)return toast('请在新标签页确认本批保存位置');
     if(resp.works) {
-      toast('已提交 '+resp.queued+' 部，后台将下载所有原图'+(resp.skipped?' · 跳过 '+resp.skipped+' 部已在队列中的作品':''),'ok',4500);
+      toast('已提交 '+resp.queued+' 部，后台将逐页核对原图'+(resp.skipped?' · 跳过 '+resp.skipped+' 部已在队列中的作品':''),'ok',4500);
     } else if (!resp.queued) {
       toast(
         resp.skipped
@@ -1716,7 +1760,7 @@ async function downloadItems(chosen) {
 }
 
 
-function taskRow(name,note,id) {
+function taskRow(name,note,id,action='retry') {
   const row=document.createElement('div');
   row.className='task-row';
   const span=document.createElement('span'),detail=document.createElement('small');
@@ -1727,16 +1771,115 @@ function taskRow(name,note,id) {
   if (id) {
     const btn=document.createElement('button');
     btn.className='mini';
-    btn.textContent='重试';
-    btn.onclick=()=>taskAction('retry',id);
+    btn.textContent=action==='retry-original'?'补下首选':'重试';
+    btn.setAttribute('aria-label',btn.textContent+' '+name);
+    btn.onclick=()=>taskAction(action,id);
     row.appendChild(btn);
   }
   return row;
 }
+function queueLabel(s){
+  if(s.recovered)return '等待确认恢复';
+  if(s.paused)return s.fetching||s.saving?'暂停新任务':'队列已暂停';
+  if(s.offline)return '等待联网';
+  return '正在下载';
+}
+function transferInfo(s){
+  const parts=[];
+  const speed=s.bytesPerSecond;
+  if(!s.transferring)return parts;
+  if(Number.isFinite(speed)&&speed>0){
+    const unit=speed>=1048576?1048576:speed>=1024?1024:1;
+    const rate=speed/unit;
+    const value=rate.toFixed(unit===1||rate>=100?0:1);
+    parts.push(value+' '+(unit===1?'B':unit===1024?'KiB':'MiB')+'/s');
+  }
+  if(Number.isFinite(s.etaSeconds)&&s.etaSeconds>=0){
+    const t=Math.max(1,Math.ceil(s.etaSeconds));
+    const value=t<60?t+' 秒':t<3600?Math.ceil(t/60)+' 分钟':(t/3600).toFixed(1)+' 小时';
+    parts.push('当前 '+s.transferring+' 项约剩 '+value);
+  }
+  return parts;
+}
+function allFromHistory(s){
+  return !!s.total&&s.total===s.historySkipped;
+}
+function queueNote(s){
+  const notes=[];
+  if(s.warning)notes.push(s.warning);
+  if(s.recovered)notes.push('上次有 '+s.recovered+' 项未完成。点击「继续队列」恢复，或取消等待。');
+  else if(s.paused&&s.pending)notes.push('已暂停队列。正在处理的文件会继续保存。');
+  else if(s.offline&&s.pending)notes.push('网络已断开，重新联网后自动继续。');
+  else if(s.artist?.reading)notes.push(s.artist.message);
+  else if(s.pending)notes.push('剩余 '+s.pending+' 项，关闭图库后会继续下载。');
+  else if(s.privateDone)notes.push('无痕任务已结束，明细已清理。'+(s.failed?'如需重试请重新勾选。':''));
+  else if(s.failed)notes.push('有 '+s.failed+' 项未完成，可在下方查看原因并重试。');
+  else if(allFromHistory(s))notes.push('全部 '+s.total+' 项都已记录，本次没有重复保存。');
+  else if(s.total)notes.push('已保存 '+s.done+' 项。');
+  if(s.paused&&!s.pending)notes.push('新任务将在点击「继续队列」后开始。');
+  if(s.historySkipped&&!allFromHistory(s))notes.push('根据历史跳过 '+s.historySkipped+' 项。');
+  if(s.fallback&&!s.privateDone)notes.push('有 '+s.fallback+' 项使用了备用地址。');
+  if(s.notRecoverable)notes.push(s.notRecoverable+' 项只能在本次浏览器会话中继续。');
+  return notes.join('')||'勾选媒体后，点击底部的下载按钮。';
+}
+function paintQueue(s){
+  const paused=state.queuePaused=!!(s.paused||s.recovered);
+  const rate=transferInfo(s);
+  const prefs=state.location?.privateMode?'无痕模式 · 不保留历史和恢复记录':
+    '历史去重'+(s.historyEnabled?'已开':'已关')+' · 重启恢复'+(s.resumeEnabled?'已开':'已关');
+  el('queueOptions').textContent=prefs;
+  el('quickOptions').title=prefs+'，打开设置';
+  for(const id of ['quickPause','pauseQueue']){
+    const button=el(id);
+    button.hidden=!s.pending&&!paused;
+    button.dataset.icon=paused?'play':'pause';
+    button.textContent=(paused?'继续':'暂停')+(id==='quickPause'?'':'队列');
+    button.title=paused?'继续等待中的下载':'暂停新任务，正在处理的文件会继续保存';
+  }
+  el('queueControls').hidden=!s.pending&&!paused;
+  el('transferStatus').textContent=rate.join('\n')||
+    (s.recovered?'待恢复 '+s.recovered+' 项':paused&&!s.pending?'等待新任务':paused||s.offline?'还剩 '+s.pending+' 项':
+      s.saving?'正在保存文件':s.transferring?'正在传输…':'等待传输…');
+
+  state.showCompact=!!(s.total||s.warning||paused);
+  el('compact').hidden=!state.showCompact||!el('tasks').hidden;
+  el('compact').toggleAttribute('data-waiting',!!(paused||s.pending&&s.offline));
+  el('quickRetry').hidden=!s.failed||s.privateDone;
+  const first=s.recovered?'上次未完成 '+s.recovered+' 项':paused&&!s.pending?'队列已暂停':s.pending&&(paused||s.offline)?queueLabel(s)+' · 剩余 '+s.pending:
+    s.unresolved?'待解析 '+s.unresolved+' 部':s.pending?'下载剩余 '+s.pending:'下载记录';
+  const progress=[first];
+  if(allFromHistory(s))progress.push('全部 '+s.historySkipped+' 项已下过');
+  else{
+    if(s.total)progress.push('已保存 '+s.done);
+    if(s.failed)progress.push('失败 '+s.failed);
+    if(s.historySkipped)progress.push('历史跳过 '+s.historySkipped);
+    if(s.duplicate>s.historySkipped)progress.push('本批去重 '+(s.duplicate-s.historySkipped));
+    if(s.fallback)progress.push('回退 '+s.fallback);
+    if(s.cancelled)progress.push('取消 '+s.cancelled);
+  }
+  const hint=rate.join(' · ')||(s.recovered?'继续队列或取消等待':paused&&!s.pending?'新任务将等待继续':
+      paused&&s.pending?'已开始的文件将继续保存':s.offline&&s.pending?'联网后自动继续':'');
+  const extra=[s.warning,hint,s.notRecoverable?s.notRecoverable+' 项仅本次有效':''].filter(Boolean).join(' · ');
+  el('quickProgress').title=el('quickProgress').textContent=progress.join(' · ');
+  el('quickTransfer').hidden=!extra;
+  el('quickTransfer').title=el('quickTransfer').textContent=extra;
+}
+
+// 速度实时变化时不重建任务明细，避免用户点击重试时按钮被替换。
+function taskList(id,items,renderRow){
+  const target=el(id);
+  const signature=JSON.stringify(items);
+  if(target.lastRows===signature)return;
+  target.replaceChildren(...items.map(renderRow));
+  target.lastRows=signature;
+}
+let statusSequence=0,lastRendered=0;
 async function pollStatus() {
   try {
+    const seq=++statusSequence;
     const s=await chrome.runtime.sendMessage({type:'status',details:manager});
-    if (!s?.ok) return;
+    if (!s?.ok||seq<lastRendered) return;
+    lastRendered=seq;
     const signature=JSON.stringify(s);
     if (lastStatus===signature) return;
     lastStatus=signature;
@@ -1747,31 +1890,22 @@ async function pollStatus() {
     paintAuthor();
     el('cancelBtn').hidden=!(s.queued||s.unresolved||state.artistReading);
     el('cancelBtn').textContent=state.artistReading?'停止读取':s.queued?'取消等待 ('+s.queued+')':'取消清单';
-    el('compact').hidden=manager || (!s.total && !s.warning);
-    el('quickRetry').hidden=!s.failed||s.privateDone;
     const count=s.total-s.pending;
     paintStatus(s,count);
-    const progress=[s.pending?'下载剩余 '+s.pending:'下载记录','已保存 '+s.done];
-    if(s.failed)progress.push('失败 '+s.failed);
-    if(s.duplicate)progress.push('去重 '+s.duplicate);
-    if(s.fallback)progress.push('回退 '+s.fallback);
-    if(s.cancelled)progress.push('取消 '+s.cancelled);
-    el('quickProgress').textContent=s.warning||progress.join(' · ');
-    if(s.unresolved)el('quickProgress').textContent='读取作品清单中 · 还剩 '+s.unresolved+' 部 · 已保存 '+s.done+' 张';
+    paintQueue(s);
     if (!manager) return;
     el('workReport').hidden=!s.workCount;
-    if(s.workCount){
-      el('workReport').querySelector('summary').textContent='作品进度 · '+s.workCount+' 部';
-      el('workProgress').replaceChildren(...s.works.map(work=>{
-        const row=taskRow(work.name,'#'+work.id);
-        const progress=document.createElement('b');
-        progress.textContent=work.total ? work.done+' / '+work.total+' 页' : work.failed?'清单失败':work.cancelled?'已取消':'读取中';
-        if(work.failed){progress.classList.add('bad');if(work.total)progress.textContent+=' · 失败 '+work.failed;}
-        else if(work.cancelled && work.total)progress.textContent+=' · 取消 '+work.cancelled;
-        row.append(progress);
-        return row;
-      }));
-    }
+    el('workReport').querySelector('summary').textContent='作品进度 · '+s.workCount+' 部';
+    taskList('workProgress',s.works||[],work=>{
+      const row=taskRow(work.name,'#'+work.id);
+      const progress=document.createElement('b');
+      progress.textContent=work.total ? (work.done+(work.duplicate||0))+' / '+work.total+' 页' : work.failed?'清单失败':work.cancelled?'已取消':'读取中';
+      if(work.duplicate)progress.textContent+=' · 跳过 '+work.duplicate;
+      if(work.failed){progress.classList.add('bad');if(work.total)progress.textContent+=' · 失败 '+work.failed;}
+      else if(work.cancelled && work.total)progress.textContent+=' · 取消 '+work.cancelled;
+      row.append(progress);
+      return row;
+    });
     el('progressText').textContent=s.total?count+' / '+s.total:'暂无任务';
     el('percent').textContent=s.total?Math.floor(100*count/s.total)+'%':'';
     if(state.artistReading&&!s.total)el('progressText').textContent='准备下载…';
@@ -1784,14 +1918,15 @@ async function pollStatus() {
     for (const name of ['queued','done','duplicate','failed','cancelled']) el(name).textContent=s[name];
     el('running').textContent=s.fetching+s.saving;
     el('clearJobs').disabled=!!s.pending || state.artistReading || !(s.total||s.artist);
-    el('statusNote').textContent=s.warning || (s.artist?.reading?s.artist.message:s.pending?'剩余 '+s.pending+' 项，关闭图库后会继续下载。':
-      s.failed?'有 '+s.failed+' 项未完成，可在下方查看原因并重试。':
-      s.total?'已保存 '+s.done+' 项。'+(s.fallback?'有 '+s.fallback+' 项使用了备用地址。':''):'勾选媒体后，点击底部的下载按钮。');
+    el('statusNote').textContent=queueNote(s);
     if(s.unresolved||s.artist?.reading)el('progress').removeAttribute('value');
-    el('liveList').replaceChildren(...s.running.map(t=>taskRow(t.name,t.state==='saving'?'正在保存':'正在获取 · 第 '+(t.attempt||1)+' 次')));
+    taskList('liveList',s.running||[],t=>taskRow(t.name,t.state==='saving'?'正在保存':'正在获取 · 第 '+(t.attempt||1)+' 次'));
     el('failureHeading').hidden=!s.failed||s.privateDone;
-    if(s.privateDone)el('statusNote').textContent='无痕任务已结束，明细已清理。'+(s.failed?'如需重试请重新勾选。':'');
-    el('failures').replaceChildren(...s.errors.map(t=>taskRow(t.name,t.error,t.id)));
+    taskList('failures',s.errors||[],t=>taskRow(t.name,t.error,t.id));
+    const backups=s.privateDone?[]:s.fallbacks||[];
+    el('fallbackReport').hidden=!backups.length;
+    el('fallbackTitle').textContent='备用文件 · '+backups.length;
+    taskList('fallbackList',backups,t=>taskRow(t.name,t.width&&t.height?t.width+' × '+t.height+' 像素':'备用地址',t.id,'retry-original'));
   } catch { /* 后台唤醒后下次轮询 */ }
 }
 function openOriginal(url) {

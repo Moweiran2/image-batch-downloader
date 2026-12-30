@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "批量图片下载器",
   "short_name": "批量下图",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "description": "分类预览与下载图片、视频和动图，支持 X 网页公开媒体、Pixiv 多页高清原图与跨页勾选。自选保存目录，默认不带 Cookie。",
   "minimum_chrome_version": "116",
   "permissions": [
