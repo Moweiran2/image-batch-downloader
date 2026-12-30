@@ -41,17 +41,56 @@ async function ensureDocument() {
   return creating;
 }
 
-// 仅在扩展自身请求这一条 URL 期间设置来源。相同地址的请求依次处理。
-async function retrieve(url, page, expected, privateMode=false, media={}) {
+// 临时来源头规则作用于同一 URL 的全部扩展请求。有规则时独占该地址，
+// 其余请求可以共享。排队的预览可单独退出，不中断正在下载的文件。
+function lockUrl(url,exclusive,signal){
+  signal?.throwIfAborted();
+  let gate=urlLocks.get(url);
+  if(!gate){
+    gate={active:0,exclusive:false,queue:[]};
+    urlLocks.set(url,gate);
+  }
+  function drain(){
+    while(!gate.exclusive&&gate.queue.length){
+      const next=gate.queue[0];
+      if(next.exclusive&&gate.active)return;
+      gate.queue.shift();
+      gate.active++;
+      gate.exclusive=next.exclusive;
+      next.enter();
+    }
+    if(!gate.active&&!gate.queue.length)urlLocks.delete(url);
+  }
+  return new Promise((resolve,reject)=>{
+    function cancel(){
+      const i=gate.queue.indexOf(job);
+      if(i>=0)gate.queue.splice(i,1);
+      reject(signal.reason);
+      drain();
+    }
+    const job={exclusive,enter(){
+      signal?.removeEventListener('abort',cancel);
+      resolve(()=>{
+        gate.active--;
+        gate.exclusive=false;
+        drain();
+      });
+    }};
+    signal?.addEventListener('abort',cancel,{once:true});
+    gate.queue.push(job);
+    drain();
+  });
+}
+
+async function retrieve(url, page, expected, privateMode=false, media={}, signal) {
   const source=page?new URL(page).origin:'';
   let policy;
   try{policy=imagePolicy(url,source);}
   catch(e){return {ok:false,error:e.message,retryable:false};}
-  while (urlLocks.has(url)) await urlLocks.get(url);
-  let unlock;
-  urlLocks.set(url,new Promise(resolve=>{unlock=resolve;}));
+  const unlock=await lockUrl(url,!!policy.referrer,signal);
   let rule;
   try {
+    signal?.throwIfAborted();
     await ensureDocument();
     if (policy.referrer && url.length < 1900 && !/[*^|]/.test(url)) {
       const id = nextRule++;
@@ -65,10 +104,20 @@ async function retrieve(url, page, expected, privateMode=false, media={}) {
     }
     // 同一地址排队期间，用户可能撤销过登录授权。在请求前重新确认。
     const authorized=await loginFor(source,privateMode);
-    return await chrome.runtime.sendMessage({target:'offscreen',type:'fetch',url,expected,source,authorized,media});
+    signal?.throwIfAborted();
+    const id=signal?crypto.randomUUID():null;
+    const cancel=()=>chrome.runtime.sendMessage({target:'offscreen',type:'cancel-preview',id}).catch(()=>{});
+    signal?.addEventListener('abort',cancel,{once:true});
+    try{
+      const result=await chrome.runtime.sendMessage({target:'offscreen',type:'fetch',url,expected,source,authorized,media,id});
+      if(signal?.aborted){
+        if(result?.url)await release(result.url);
+        return {ok:false,cancelled:true};
+      }
+      return result;
+    }finally{signal?.removeEventListener('abort',cancel);}
   } finally {
     if (rule) await dnr.updateSessionRules({removeRuleIds:[rule]}).catch(()=>{warning='临时规则清理失败，请重新加载扩展';});
-    urlLocks.delete(url);
     unlock();
   }
 }
@@ -176,6 +225,11 @@ async function processJob(j) {
       if (attempt) await wait(700 * 2**(attempt-1));
       try { img=await retrieve(url,j.page,j.original ? {width:j.width,height:j.height}:null,j.privateMode,media); }
       catch (e) { img={ok:false,error:e.message,retryable:true}; }
+      // 服务端明确要求等待时，不在同一任务内连续请求或降级为低清文件。
+      if(img?.status===429||img?.retryAfter){
+        const hint=img.retryAfter?'请至少等待 '+Math.ceil(img.retryAfter/1000)+' 秒后重试':'请求过于频繁，请稍后重试';
+        return finish(j,'failed',img.error+'，'+hint);
+      }
       if (img?.ok || !img?.retryable) break;
     }
     if (img?.ok) { j.used=url; break; }
@@ -513,21 +567,33 @@ async function submit(request){
   return {...result,location:target.label};
 }
 const messages=new Set(['clear-activity','finish-choice','pixiv-picker','download-author','stop-author','work-pages','enqueue','status','retry','cancel','clear','preview','probe-kind','release-preview']);
-// 超过三个并发时保留排队请求。大图优先。令牌直接交给下一位，避免抢占。
+// 同时最多三个后台预览，另留一个名额给用户主动打开的大图或播放器。
 let previews=0;
 const previewQueue=[];
-function enterPreview(priority) {
-  if (previews<3) { previews++; return Promise.resolve(); }
+function drainPreviews(){
+  while(previewQueue.length && previews<4){
+    const urgent=previewQueue.findIndex(job=>job.priority);
+    if(urgent<0 && previews>=3)break;
+    const [job]=previewQueue.splice(Math.max(0,urgent),1);
+    job.signal?.removeEventListener('abort',job.cancel);
+    previews++;
+    job.resolve(true);
+  }
+}
+function enterPreview(priority,signal){
+  if(signal?.aborted)return Promise.resolve(false);
   return new Promise(resolve=>{
-    if (priority) previewQueue.unshift(resolve);
-    else previewQueue.push(resolve);
+    const job={priority,signal,resolve,cancel(){
+      const n=previewQueue.indexOf(job);
+      if(n>=0)previewQueue.splice(n,1);
+      resolve(false);
+    }};
+    signal?.addEventListener('abort',job.cancel,{once:true});
+    previewQueue.push(job);
+    drainPreviews();
   });
 }
-function leavePreview() {
-  if (previewQueue.length) previewQueue.shift()();
-  else previews--;
-}
-async function handle(msg,sender) {
+async function handle(msg,sender,signal) {
   await ready;
   await requireTrusted(msg,sender);
   if (msg.type==='status') return summary(msg.details);
@@ -566,15 +632,35 @@ async function handle(msg,sender) {
     if(!video && /\.(?:mov|mp4|m4v|webm|m3u8|mpd)$/i.test(new URL(url).pathname)) {
       return {ok:false,error:'请点击媒体卡片预览视频'};
     }
-    await enterPreview(!probe && msg.large);
+    if(!await enterPreview(!probe && msg.large,signal))return {ok:false,cancelled:true};
     try {
-      const res=await retrieve(url,new URL(page).origin+'/',null,(await loadLocation()).privateMode,{video,motionVideo,probe});
+      const thumbnail=!video&&!probe&&!msg.large&&msg.thumbnail===true;
+      const media={video,motionVideo,probe,thumbnail};
+      if(thumbnail)media.digest=false;
+      const res=await retrieve(url,new URL(page).origin+'/',null,(await loadLocation()).privateMode,media,signal);
       if (res.ok&&!probe) setTimeout(()=>release(res.url),video?600000:20000);
       return res;
-    } finally { leavePreview(); }
+    } finally { previews--;drainPreviews(); }
   }
   return serialize(()=>change(msg));
 }
+// 每个弹窗请求使用独立连接。页面被关闭、滚走或切换大图时能立即中止对应传输。
+chrome.runtime.onConnect.addListener(port=>{
+  if(port.name!=='media-preview'||port.sender?.id!==chrome.runtime.id||
+     !port.sender.url?.startsWith(chrome.runtime.getURL('popup.html')))return;
+  const owner=new AbortController();
+  let started=false;
+  port.onDisconnect.addListener(()=>owner.abort());
+  port.onMessage.addListener(async msg=>{
+    if(started||msg?.type!=='preview')return;
+    started=true;
+    const res=await handle(msg,port.sender,owner.signal).catch(e=>({ok:false,error:e.message}));
+    try{
+      if(!owner.signal.aborted){port.postMessage(res);return;}
+    }catch{/* 弹窗刚刚关闭 */}
+    if(res?.url)await release(res.url);
+  });
+});
 chrome.runtime.onMessage.addListener((msg,sender,send)=>{
   if (sender.id!==chrome.runtime.id || !messages.has(msg?.type)) return false;
   handle(msg,sender).then(send,e=>send({ok:false,error:e.message}));

@@ -1,3 +1,4 @@
+import {createThumbnails,requestPreview,xThumbChoices,failureText} from './preview.js';
 import {initGalleryLayout} from './layout.js';
 import {optionalOrigin,pattern,xPage} from './network.js';
 import {readX,mergeX} from './x-media.js';
@@ -62,20 +63,47 @@ function uncertain(item){
   return item.kind==='image'&&!item.checkedType&&!item.original&&allowed(item)&&
     ['png','webp','avif',''].includes(formatOf(item));
 }
+const xImages='https://pbs.twimg.com/*',xVideos='https://video.twimg.com/*';
+async function missingX(origins){
+  const grants=await Promise.all(origins.map(origin=>chrome.permissions.contains({origins:[origin]})));
+  return origins.filter((origin,i)=>!grants[i]);
+}
+// 设置页和图库可能同时打开。授权变更后只刷新相关的 X 视图，保留勾选及滚动位置。
+async function refreshXAccess(page){
+  if(!page?.xOrigins?.length||page!==state.page||!xPage(page.url))return;
+  const previous=page.xMissing;
+  const missing=await missingX(page.xOrigins);
+  if(page!==state.page||previous!==page.xMissing||missing.join()===previous.join())return;
+  page.xMissing=missing;
+  const imagesChanged=missing.includes(xImages)!==previous.includes(xImages);
+  if(!el('viewer').hidden&&(imagesChanged||missing.includes(xVideos)&&isMovie(viewerItem())))closeViewer();
+  if(imagesChanged){
+    const top=el('grid').scrollTop;
+    readyThumbs.clear();
+    render();
+    el('grid').scrollTop=top;
+  }
+  notice();
+}
+function permissionsChanged(){
+  refreshXAccess(state.page).catch(()=>toast('来源授权有变化，请重新扫描'));
+}
+chrome.permissions.onAdded.addListener(permissionsChanged);
+chrome.permissions.onRemoved.addListener(permissionsChanged);
+
 function notice(){
   const page=state.page;
   message('');
   if(!page||workMode()||page.artwork)return;
   if(page.xMissing?.length){
-    const pending=page.xMissing.filter(p=>p==='https://pbs.twimg.com/*'||p==='https://video.twimg.com/*');
+    const pending=page.xMissing.filter(p=>p===xImages||p===xVideos);
     message('按需授权 X 媒体服务器。请求不带 Cookie。','启用 X 媒体',async()=>{
       try{
         if(!await chrome.permissions.request({origins:pending}))return toast('未授权，可继续使用可访问的媒体');
         if(page!==state.page)return;
-        delete page.xMissing;
+        await refreshXAccess(page);
         el('siteGrant').hidden=true;
         el('siteOptions').replaceChildren();
-        render();notice();
         toast('已授权 X 媒体，可在隐私设置中撤销','ok');
       }catch{toast('请在设置里授权 X 媒体来源','error');}
     });
@@ -290,6 +318,9 @@ async function init() {
   el('savePath').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('options.html#location')});
   chrome.storage.onChanged.addListener((changes,area)=>{
     if(area==='local' && changes.clearedAt){
+      resetPreviewList();
+      viewerRequest?.abort();
+      probing=null;
       state.pager?.control?.abort();
       clearTimeout(state.uiTimer);
       // 卸载已有图片、筛选条件和快照，等待用户主动重新扫描。
@@ -568,6 +599,13 @@ function bindEvents() {
   // 大图预览浮层
   el('viewerImg').addEventListener('load',drawAura);
   el('viewerClose').addEventListener('click', closeViewer);
+  el('viewerRetry').onclick=()=>{
+    const item=viewerItem();
+    if(!item)return;
+    el('viewerClose').focus({preventScroll:true});
+    if(item.workId&&viewerState.parts[viewerState.part]?.url)paintPart(item);
+    else paintViewer();
+  };
   el('viewerPrev').addEventListener('click', () => stepViewer(-1));
   el('viewerNext').addEventListener('click', () => stepViewer(1));
   el('viewerPick').addEventListener('click', () => {
@@ -640,6 +678,7 @@ function isRestrictedUrl(url) {
 async function rescan(withScroll) {
   if (state.busy || state.pager?.control) return;
   state.busy = true;
+  resetPreviewList();
   probing=null;
   refreshTypes=false;
   message('');
@@ -704,6 +743,8 @@ async function rescan(withScroll) {
     state.view = [];
     state.selected.clear();
     state.page = null;
+    resetPreviewList();
+    el('grid').replaceChildren();
     state.pager=null;
     showWorkControls(false);
     setSiteLabel('无法扫描此页面');
@@ -777,11 +818,10 @@ async function consume(frames) {
     for(const item of merged.values())detect(item);
     if(xPage(page.url)&&!page.problem&&(merged.size||page.xUnresolved)){
       const origins=[];
-      if([...merged.values()].some(i=>i.thumb||!isMovie(i)))origins.push('https://pbs.twimg.com/*');
-      if([...merged.values()].some(isMovie))origins.push('https://video.twimg.com/*');
-      const missing=[];
-      for(const origin of origins)if(!await chrome.permissions.contains({origins:[origin]}))missing.push(origin);
-      page.xMissing=missing;
+      if([...merged.values()].some(i=>i.thumb||!isMovie(i)))origins.push(xImages);
+      if([...merged.values()].some(isMovie))origins.push(xVideos);
+      page.xMissing=await missingX(origins);
+      page.xOrigins=origins;
     }
   }else picker.restore();
   const maximum=state.settings.maxItems;
@@ -858,7 +898,7 @@ function applyFilters() {
 function render() {
   if(!el('mediaRow').hidden)picker.count(state.raw);
   const grid = el('grid');
-  thumbObserver.disconnect();
+  thumbnails.reset();
   grid.textContent = '';
 
   if (state.view.length === 0) {
@@ -904,14 +944,14 @@ function appendChunk(offset) {
   }
   grid.appendChild(frag);
 }
-const thumbObserver=new IntersectionObserver(entries=>{
-  for (const entry of entries) {
-    if (!entry.isIntersecting) continue;
-    const img=entry.target;
-    thumbObserver.unobserve(img);
-    if (img.isConnected) img.loadThumbnail?.();
-  }
-},{root:el('grid'),rootMargin:'180px'});
+const thumbnails=createThumbnails(el('grid'));
+// 同一次 X 扫描内，筛选反复切换时可重用已解码的小图。大图及视频文件不进缓存。
+const readyThumbs=new Map();
+function resetPreviewList(){
+  thumbnails.reset();
+  readyThumbs.clear();
+}
+window.addEventListener('pagehide',resetPreviewList);
 
 async function offerSite(raw,img){
   if(state.page?.xMissing?.length)return;
@@ -922,6 +962,7 @@ async function offerSite(raw,img){
   const list=el('siteOptions');
   if(!Array.from(list.options).some(i=>i.value===origin))list.add(new Option(origin,origin));
   el('siteGrant').hidden=false;
+  return true;
 }
 el('grantSource').onclick=async()=>{
   const origin=optionalOrigin(el('siteOptions').value);
@@ -935,48 +976,65 @@ el('grantSource').onclick=async()=>{
     }else toast('未授权，其他来源不受影响');
   }catch{toast('授权未完成，可在设置的隐私与安全中添加网站','error');}
 };
-async function retryPreview(img,item,url=item.url,request=img.dataset.request) {
-  if (!allowed(item) || !url || !img.isConnected) return false;
-  try {
-    const res=await chrome.runtime.sendMessage({type:'preview',url,pageUrl:state.page.url,large:img.id==='viewerImg'});
-    if (!res?.ok){await offerSite(url,img);return false;}
-    try {
-      if (!img.isConnected || img.dataset.item!==item.url || img.dataset.request!==request) return false;
-      if(url===item.url)identifyPreview(item,res);
-      img.src=res.url;
-      await img.decode();
-      return img.naturalWidth>0 && img.dataset.request===request;
-    } finally {chrome.runtime.sendMessage({type:'release-preview',url:res.url}).catch(()=>{});}
-  } catch {return false;}
+async function loadImage(img,item,url,{request=img.dataset.request,signal,large=false}={}){
+  const current=()=>!signal?.aborted&&img.isConnected&&img.dataset.item===item.url&&img.dataset.request===request;
+  if(!current())return {cancelled:true};
+  if(!allowed(item)||!url)return {retryable:false};
+  const pageUrl=state.page.url;
+  if(state.page.xMissing?.includes(pattern(url)))return {permission:true,error:'请先启用 X 媒体',retryable:false};
+  const res=await requestPreview({url,pageUrl,large,thumbnail:!large},signal);
+  if(!res.ok){
+    if(current()&&!res.cancelled&&await offerSite(url,img))return {permission:true,error:'请先授权媒体来源',retryable:false};
+    return res;
+  }
+  try{
+    if(!current())return {cancelled:true};
+    // 小图格式与源文件可能不同，不能拿它修正原始媒体分类或像素。
+    if(url===item.url)identifyPreview(item,res);
+    img.src=res.url;
+    await img.decode();
+    if(!current())return {cancelled:true};
+    if(!img.naturalWidth)throw Error('空图');
+    return {ok:true};
+  }catch{
+    if(current())img.removeAttribute('src');
+    return {ok:false,retryable:false,invalidContent:true,error:'浏览器无法显示该图片'};
+  }finally{chrome.runtime.sendMessage({type:'release-preview',url:res.url}).catch(()=>{});}
 }
-async function pixivThumbnail(img,item,thumb) {
-  if(item.workId && !item.thumb){
-    try {
-      const data=await chrome.runtime.sendMessage({type:'work-pages',workId:item.workId,cover:true});
-      if(!img.isConnected)return;
-      if(data.ok){
-        item.thumb=data.thumb;
-        item.preview=data.preview;
-        item.pages=data.count;
-        thumb.querySelector('.work-count').textContent=item.pages+' 页';
-        updateCounts();
-      }
-    } catch {}
+
+async function loadTile(img,item,thumb,attempt,signal){
+  if(item.workId&&!item.thumb){
+    const data=await chrome.runtime.sendMessage({type:'work-pages',workId:item.workId,cover:true}).catch(()=>null);
+    if(signal.aborted||!img.isConnected)return {cancelled:true};
+    if(!data?.ok)return {ok:false,retryable:true};
+    item.thumb=data.thumb;
+    item.preview=data.preview;
+    item.pages=data.count;
+    thumb.querySelector('.work-count').textContent=item.pages+' 页';
+    updateCounts();
   }
-  for (const url of new Set([item.thumb,item.preview].filter(Boolean))) {
-    if (!img.isConnected || await retryPreview(img,item,url)) return;
+  const onX=xPage(state.page.url);
+  const urls=(item.original||item.workId)?[...new Set([item.thumb,item.preview].filter(Boolean))]:
+    xThumbChoices(isMovie(item)?item.thumb:onX?(item.thumb||item.url):item.url,state.page.url);
+  if(!urls.length)return {ok:false,retryable:false};
+  const url=urls[attempt]||urls[0];
+  const result=await loadImage(img,item,url,{signal});
+  if(result.ok&&onX&&img.isConnected&&!signal.aborted){
+    if(img.naturalWidth<=1024&&img.naturalHeight<=1024){
+      if(readyThumbs.size>=36)readyThumbs.delete(readyThumbs.keys().next().value);
+      readyThumbs.set(item,img);
+    }
   }
-  if (img.isConnected) {
-    img.remove();
-    thumb.classList.add('broken');
-  }
+  // 仅在确有另一条预览地址时尝试缺失的小图，不绕过权限拒绝或限流。
+  if(!result.ok&&urls.length>1&&!attempt&&(result.invalidContent||[400,404,410].includes(result.status)))result.retryable=true;
+  return result;
 }
 async function pixivLarge(img,item,request,owner=item) {
   const loading=el('viewerLoading');
   loading.hidden=false;
   const current=()=>img.dataset.request===request && viewerItem()===owner;
   for (const url of new Set([item.url,item.preview].filter(Boolean))) {
-    const ok=await retryPreview(img,item,url,request);
+    const {ok}=await loadImage(img,item,url,{request,large:true,signal:viewerRequest.signal});
     if (!current()) return;
     if (!ok) continue;
     loading.hidden=true;
@@ -1020,37 +1078,38 @@ function buildCard(item) {
     openViewer(item.url);
   });
 
-  const img = document.createElement('img');
-  img.loading = 'lazy';
-  img.decoding = 'async';
-  img.alt = '';
+  const cached=readyThumbs.get(item);
+  const img=cached?.complete&&cached.naturalWidth?cached:document.createElement('img');
+  img.decoding='async';
+  img.alt='';
   img.dataset.item=item.url;
   img.referrerPolicy='no-referrer';
   if(isMovie(item)){
     thumb.classList.add('playable');
-    if(item.thumb){
-      img.loadThumbnail=async()=>{if(!await retryPreview(img,item,item.thumb))img.remove();};
-      thumbObserver.observe(img);
-    }
     if(!xPage(state.page.url))queueMicrotask(()=>offerSite(item.url,thumb));
-  } else if (item.original || item.workId) {
-    img.loading='eager';
-    img.loadThumbnail=()=>pixivThumbnail(img,item,thumb);
-    thumbObserver.observe(img);
-  } else {
-    const broken=()=>{img.remove();thumb.classList.add('broken');};
-    img.onload=()=>{
-      if (!item.width || item.from==='bg') { item.width=img.naturalWidth; item.height=img.naturalHeight; dimEl.textContent=dimensionText(item); }
-    };
-    if(item.url.startsWith('data:image/')){
-      img.onerror=broken;
-      img.src=item.url;
+  }
+  if(!isMovie(item)||item.thumb){
+    thumb.appendChild(img);
+    if(img===cached){
+      img.onload=img.loadThumbnail=null;
+      thumb.dataset.state='ready';
     }else{
-      img.loadThumbnail=async()=>{if(!await retryPreview(img,item))broken();};
-      thumbObserver.observe(img);
+      if(!item.original&&!item.workId&&!isMovie(item)&&!xPage(state.page.url)){
+        img.onload=()=>{
+          if(!item.width||item.from==='bg'){
+            item.width=img.naturalWidth;item.height=img.naturalHeight;
+            dimEl.title=dimEl.textContent=dimensionText(item);
+          }
+        };
+      }
+      if(item.url.startsWith('data:image/')){
+        img.onerror=()=>{img.remove();thumb.classList.add('broken');};
+        img.src=item.url;
+      }else{
+        thumbnails.observe(img,thumb,(attempt,signal)=>loadTile(img,item,thumb,attempt,signal));
+      }
     }
   }
-  if(!isMovie(item)||item.thumb)thumb.appendChild(img);
   if(item.workId){
     card.dataset.work=item.workId;
     if(item.listPage)card.dataset.listPage=String(item.listPage);
@@ -1137,9 +1196,10 @@ function displayName(item) {
 function dimensionText(item) {
   if(item.workId) return [item.userName, '#'+item.workId].filter(Boolean).join(' · ');
   const ext = formatOf(item).toUpperCase() || '未知';
-  const size = item.width > 0 && item.height > 0 ? `${item.width}×${item.height}` : '尺寸未知';
+  const size = item.width > 0 && item.height > 0 ? `${item.width}×${item.height}` :
+    xPage(state.page?.url)&&item.hd?'原图尺寸待确认':'尺寸未知';
   if (item.original) return 'P'+item.number+' · '+size+' · 原图';
-  const extra = !allowed(item) ? ' · 仅预览' : item.hd ? ' · 高清候选' : item.from === 'bg' ? ' · 背景图' : '';
+  const extra = !allowed(item) ? ' · 仅预览' : item.hd ? (xPage(state.page?.url)?'':' · 高清候选') : item.from === 'bg' ? ' · 背景图' : '';
   return `${size} · ${ext}${extra}`;
 }
 
@@ -1275,6 +1335,12 @@ function syncSelection() {
 /* ---------------------------- 大图预览 ---------------------------- */
 
 const viewerState = { index:-1, parts:[], part:0 };
+let viewerRequest;
+function nextPreview(){
+  viewerRequest?.abort();
+  viewerRequest=new AbortController();
+  return viewerRequest.signal;
+}
 function movePart(delta) {
   const target=viewerState.part+delta;
   if(!viewerItem()?.workId || !viewerState.parts[target])return;
@@ -1282,6 +1348,7 @@ function movePart(delta) {
   paintPart(viewerItem());
 }
 function paintPart(work) {
+  nextPreview();
   const image=el('viewerImg');
   const part=viewerState.parts[viewerState.part];
   image.dataset.request=crypto.randomUUID();
@@ -1345,6 +1412,7 @@ function openViewer(url) {
 }
 
 function closeViewer() {
+  viewerRequest?.abort();
   stopVideo();
   viewerState.index = -1;
   viewerState.parts=[];
@@ -1422,6 +1490,7 @@ function paintStrip(){
 }
 
 function paintViewer() {
+  const signal=nextPreview();
   stopVideo();
   const item = viewerItem();
   if (!item) {
@@ -1455,7 +1524,11 @@ function paintViewer() {
   if(isMovie(item)){
     img.hidden=true;
     el('viewerLoading').hidden=false;
-    showVideo(item,state.page.url,{
+    if(state.page.xMissing?.includes(xVideos)){
+      el('viewerLoading').hidden=true;
+      fallback.hidden=false;
+      fallback.querySelector('span').textContent='请先关闭预览，点击「启用 X 媒体」授权视频来源';
+    }else showVideo(item,state.page.url,{signal,
       ready(){
         el('viewerLoading').hidden=true;
         paintViewerInfo(item);
@@ -1473,22 +1546,35 @@ function paintViewer() {
     pixivLarge(img,item,img.dataset.request);
   } else {
     img.referrerPolicy='no-referrer';
-    img.onload=()=>{
-      if (img.naturalWidth>0 && viewerItem()===item) {
-        item.naturalWidth=img.naturalWidth;
-        item.naturalHeight=img.naturalHeight;
-        paintViewerInfo(item);
+    img.hidden=true;
+    el('viewerLoading').hidden=false;
+    const current=()=>!signal.aborted&&viewerItem()===item;
+    const done=()=>{
+      if(!current()||!img.naturalWidth)return;
+      el('viewerLoading').hidden=true;
+      img.hidden=false;
+      item.naturalWidth=img.naturalWidth;
+      item.naturalHeight=img.naturalHeight;
+      if(xPage(state.page.url)){
+        item.width=item.naturalWidth;item.height=item.naturalHeight;
+        const card=Array.from(el('grid').querySelectorAll('.card')).find(c=>c.dataset.url===item.url);
+        const dim=card?.querySelector('.dim');
+        if(dim)dim.title=dim.textContent=dimensionText(item);
       }
+      paintViewerInfo(item);
     };
-    const failed=()=>{img.hidden=true;fallback.hidden=false;};
+    const failed=res=>{
+      if(!current())return;
+      el('viewerLoading').hidden=true;
+      img.hidden=true;fallback.hidden=false;
+      fallback.querySelector('span').textContent=failureText(res);
+    };
     if(item.url.startsWith('data:image/')){
-      img.onerror=failed;
+      img.onload=done;
+      img.onerror=()=>failed();
       img.src=item.url;
     }else{
-      const request=img.dataset.request;
-      retryPreview(img,item,item.url,request).then(ok=>{
-        if(!ok && img.dataset.request===request && viewerItem()===item)failed();
-      });
+      loadImage(img,item,item.url,{large:true,signal}).then(res=>res.ok?done():failed(res)).catch(()=>failed());
     }
   }
 
@@ -1572,6 +1658,10 @@ async function downloadSelected() {
 async function downloadItems(chosen) {
   if (!chosen || chosen.length === 0) return;
 
+  if(state.page?.xMissing?.length&&chosen.some(i=>state.page.xMissing.includes(isMovie(i)?xVideos:xImages))){
+    notice();
+    return toast('请先点击「启用 X 媒体」授权所选来源，已保留勾选');
+  }
   if(chosen.some(i=>!i.workId&&!i.original&&!picker.includes(i)))return toast('媒体分类已更新，请重新核对勾选。');
   const btn = el('downloadBtn');
   const label = btn.textContent;
@@ -1661,7 +1751,12 @@ async function pollStatus() {
     el('quickRetry').hidden=!s.failed||s.privateDone;
     const count=s.total-s.pending;
     paintStatus(s,count);
-    el('quickProgress').textContent=s.warning || ('剩余 '+s.pending+' · 已保存 '+s.done+' · 去重 '+s.duplicate+' · 失败 '+s.failed+(s.fallback?' · 回退 '+s.fallback:''));
+    const progress=[s.pending?'下载剩余 '+s.pending:'下载记录','已保存 '+s.done];
+    if(s.failed)progress.push('失败 '+s.failed);
+    if(s.duplicate)progress.push('去重 '+s.duplicate);
+    if(s.fallback)progress.push('回退 '+s.fallback);
+    if(s.cancelled)progress.push('取消 '+s.cancelled);
+    el('quickProgress').textContent=s.warning||progress.join(' · ');
     if(s.unresolved)el('quickProgress').textContent='读取作品清单中 · 还剩 '+s.unresolved+' 部 · 已保存 '+s.done+' 张';
     if (!manager) return;
     el('workReport').hidden=!s.workCount;

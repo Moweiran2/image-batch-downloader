@@ -2,9 +2,16 @@
 
 适用于 Microsoft Edge 和 Chrome 的批量媒体下载扩展。预览和筛选图片、视频与动图，按类别选取或混合保存。支持在 Pixiv 搜索结果和画师主页跨页挑选作品，下载每一页可访问的高清静态原图。
 
-**[下载 v1.6.1 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.6.1/image-batch-downloader-1.6.1.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.6.1) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.1/README.md)
+**[下载 v1.6.3 安装包](https://github.com/Moweiran2/image-batch-downloader/releases/download/v1.6.3/image-batch-downloader-1.6.3.zip)** · [更新说明](https://github.com/Moweiran2/image-batch-downloader/releases/tag/v1.6.3) · [完整使用指南](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.3/README.md)
 
-## v1.6.1 分类下载与外观更新
+## v1.6.3 缩略图与弱网恢复
+
+- X 列表优先读取小图和视频封面。打开大图或播放器时有单独的加载名额。切换分类会复用本次扫描中已加载的小图。
+- 缩略图遇到临时故障会自动再试一次。可点卡片上的「重试」或「重试封面」，也可点底部的「重试缩略图」。重试时保留勾选。预览窗口支持「重新加载」。
+- 关闭预览或重新扫描会取消不再需要的预览请求。已提交的下载继续执行。持续传输的文件有更长的等待时间，遇到限流会提示稍后重试。
+- 新版启用青岚图标，沿用原有权限。点击「启用 X 媒体」后，图库会更新授权状态。
+
+## 挑选与保存媒体
 
 - **分类挑选**　打开扩展，点「图片」「视频」或「动图」即可筛选。依次点「视频」「动图」再点「全选」，可只下载这两类。底栏按类型汇总已选数量。
 - **预览与保存**　支持图片原图预览、视频播放、动图识别与批量保存。实际写入前会复核媒体种类。支持 GIF、APNG、动态 WebP、动态 AVIF、MP4 及 WebM 等格式，播放能力取决于浏览器。
@@ -20,7 +27,7 @@
 
 图片、视频与动图的扩展预览和下载请求默认不带 Cookie。Pixiv 官方作品和列表接口按需使用本站登录状态。普通图站按需授权，不需要提供账号密码或复制 Cookie。
 
-点击顶栏盾牌可打开隐私设置。开启无痕下载并保存后，盾牌会变成绿色。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.1/PRIVACY.md)
+点击顶栏盾牌可打开隐私设置。开启无痕下载并保存后，盾牌会变成绿色。该模式使用独立目录，批次结束后清除任务明细。已下载的文件、网站访问记录和服务器日志仍会保留。[了解数据使用与清理范围](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.3/PRIVACY.md)
 
 ## 安装
 
@@ -28,7 +35,7 @@
 2. 在 Edge 地址栏打开 `edge://extensions`，使用 Chrome 时打开 `chrome://extensions`。开启「开发人员模式」。
 3. 点击「加载解压缩的扩展」，选择直接包含 `manifest.json` 的文件夹。若装过旧版，先停用旧版以免重复运行。
 
-需要 Chromium 116 或更高版本。
+确认扩展卡片显示 1.6.3，刷新已打开的网页。若更换了加载目录，请核对保存位置和网站授权。需要 Chromium 116 或更高版本。
 
 ## 选择保存位置
 
@@ -54,4 +61,4 @@
 
 扫描和队列管理在本地完成，预览和下载会请求相应的网站与相应媒体服务器。扩展不提供外部上传或统计服务。
 
-本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.1/LICENSE)。
+本项目采用 [MIT 许可证](https://github.com/Moweiran2/image-batch-downloader/blob/v1.6.3/LICENSE)。

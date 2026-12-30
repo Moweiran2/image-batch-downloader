@@ -645,3 +645,29 @@ html.manager .viewer-info{padding:16px 24px;margin:0 auto 18px;width:min(1160px,
 #viewerCanvas:has(#viewerVideo:not([hidden])){overflow:hidden}
 #viewerVideo:focus-visible{outline:2px solid #90c5ff}
 #viewerVideo:fullscreen{width:100%;height:100%}
+
+/* 区分列表图像和下载进度。慢请求才显示提示，避免正常浏览时闪动。 */
+#thumbNotice,#thumbStatus{display:flex;align-items:center;gap:6px;min-width:0}
+#thumbNotice{padding:5px var(--pad);background:var(--wash);color:var(--muted);font-size:12px;min-height:33px;
+  border-bottom:1px solid var(--line);justify-content:space-between}
+#thumbStatus{--is:15px;line-height:1.4}
+#thumbRetry{height:27px;background:var(--tint);color:var(--accent);--is:14px;font-size:12px;padding:0 9px}
+.thumb:is([data-state="permission"],[data-state="failed"]){animation:none;background:var(--soft);color:var(--muted)}
+.thumb-retry,.thumb[data-state="permission"]::after{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:3;
+  color:var(--accent);font-size:12px;line-height:1.2;white-space:nowrap}
+.thumb-retry{height:29px;gap:4px;padding-inline:9px;background:var(--paper);border:1px solid var(--line);
+  border-radius:10px;box-shadow:var(--shadow);--is:14px}
+.thumb-retry:enabled:active{transform:translate(-50%,-50%) scale(.96)}
+.thumb[data-state="permission"]::after{content:'需授权';pointer-events:none;background:none;box-shadow:none;
+  border:none;width:auto;height:auto;backdrop-filter:none}
+.thumb.playable:is([data-state="permission"],[data-state="failed"])::before,
+.thumb.playable[data-state="failed"]::after{display:none}
+.thumb:not(.playable):is([data-state="loading"],[data-state="retrying"])::after{
+  position:relative;color:var(--muted);font-size:11px;content:'加载中';opacity:0;animation:hintIn .2s .8s forwards}
+.thumb:not(.playable)[data-state="retrying"]::after{content:'正在重试';animation:none;opacity:1}
+@keyframes hintIn{to{opacity:1}}
+html:not(.show-info) .card:has(.thumb:is([data-state="failed"],[data-state="permission"])) .meta{visibility:hidden}
+#viewerRetry{min-width:100px;background:#fff2;border:1px solid #fff4;color:white;margin-top:6px;--is:16px}
+#viewerLoading{background:#0b111d9c;border:1px solid #ffffff20;padding:10px 16px;border-radius:15px;color:#fff}
+@media(prefers-reduced-motion:reduce){.thumb:not(.playable)[data-state="loading"]::after{opacity:1}}

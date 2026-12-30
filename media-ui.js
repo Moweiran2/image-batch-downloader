@@ -1,3 +1,4 @@
+import {requestPreview,failureText} from './preview.js';
 import {extFromUrl} from './lib.js';
 
 export const kinds=['image','video','animation'];
@@ -92,12 +93,12 @@ export function stopVideo(){
   release(url);
 }
 window.addEventListener('pagehide',stopVideo);
-export async function showVideo(item,pageUrl,{ready,failed}){
+export async function showVideo(item,pageUrl,{ready,failed,signal}){
   const token=++videoRequest;
-  const response=await chrome.runtime.sendMessage({type:'preview',url:item.url,pageUrl,large:true,
-    kind:item.kind,motionVideo:!!item.motionVideo}).catch(()=>null);
+  const response=await requestPreview({url:item.url,pageUrl,large:true,
+    kind:item.kind,motionVideo:!!item.motionVideo},signal);
   if(token!==videoRequest)return release(response?.url);
-  if(!response?.ok)return failed(response?.error||'视频未加载，请检查媒体来源授权。');
+  if(!response?.ok)return failed(failureText(response));
   player.onloadedmetadata=()=>{
     if(token!==videoRequest)return;
     player.hidden=false;

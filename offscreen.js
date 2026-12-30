@@ -36,9 +36,15 @@ async function probeKind(resp) {
   return probeImageKind(new DataView(bytes.buffer,0,n))||{ok:false};
 }
 
-async function readMedia(resp, controller, expected, media) {
-  if (!resp.ok) throw Object.assign(new Error('HTTP ' + resp.status),
-    {retryable: [408,429,500,502,503,504].includes(resp.status)});
+async function readMedia(resp, controller, expected, media, progress) {
+  if (!resp.ok) {
+    const header=resp.headers.get('retry-after');
+    const after=header && (/^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now());
+    throw Object.assign(new Error('HTTP ' + resp.status),{
+      status:resp.status, retryAfter:after>0?Math.min(after,86400000):0,
+      retryable:[408,429,500,502,503,504].includes(resp.status)
+    });
+  }
   if (resp.status===206 || resp.headers.has('content-range'))throw invalid('只获取到部分内容，请选择完整媒体直链');
   const mime = resp.headers.get('content-type') || '';
   if (/html|json|mpegurl|dash\+xml/i.test(mime)) throw invalid('该地址返回了网页、接口数据或播放列表');
@@ -62,6 +68,7 @@ async function readMedia(resp, controller, expected, media) {
         throw invalid('请在视频或动图中打开该内容');
       }
     }
+    progress();
     n += value.byteLength;
     chunks.push(value);
   }
@@ -115,25 +122,59 @@ setInterval(() => {
   for (const [url,{time}] of held) if (Date.now()-time>30*60*1000) release(url);
 }, 60000);
 
-async function fetchMedia({url,expected,source,authorized,media={}}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), media.probe?12000:media.video?180000:45000);
+const requests=new Map();
+async function fetchMedia({url,expected,source,authorized,media={}},controller) {
+  if(controller.signal.aborted)return {ok:false,cancelled:true};
+  // 无数据进展时及时释放名额。持续收到数据的大文件另设总时限。
+  const idle=media.thumbnail?(new URL(url).origin==='https://pbs.twimg.com'?8000:15000):media.video?60000:45000;
+  const ceiling=media.probe?12000:media.thumbnail?30000:media.video?720000:180000;
+  let stalled,deadline=0,timedOut=false;
+  const expire=()=>{timedOut=true;controller.abort();};
+  const timer=setTimeout(expire,ceiling);
+  const progress=()=>{
+    if(media.probe)return;
+    // 避免每个分块都创建新计时器。
+    deadline=performance.now()+idle;
+    if(!stalled)stalled=setTimeout(check,idle);
+  };
+  function check(){
+    const remaining=deadline-performance.now();
+    if(remaining>0)stalled=setTimeout(check,remaining);
+    else expire();
+  }
+  progress();
   try {
     const {credentials}=imagePolicy(url,source,authorized);
     const headers=media.probe?{Range:'bytes=0-'+(PROBE_LIMIT-1)}:undefined;
     const response=await fetch(url,{method:'GET',headers,signal:controller.signal,credentials,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
     if(media.probe)return await probeKind(response);
-    return await readMedia(response,controller,expected,media);
+    progress();
+    try{return await readMedia(response,controller,expected,media,progress);}
+    catch(e){
+      if(response.ok&&e.retryable===false)e.invalidContent=true;
+      throw e;
+    }
   } catch (e) {
-    return {ok:false, error:e.name==='AbortError'?'请求超时':e.name==='TypeError'?'媒体请求失败，请核对来源授权或是否存在跳转':e.message, retryable:e.retryable ?? true};
+    if(controller.signal.aborted&&!timedOut&&e.name==='AbortError')return {ok:false,cancelled:true};
+    return {ok:false,error:timedOut?'请求超时':e.name==='TypeError'?'媒体请求失败，请核对来源授权或是否存在跳转':e.message,
+      status:e.status||0,invalidContent:!!e.invalidContent,retryAfter:e.retryAfter||0,retryable:e.retryable ?? true};
   } finally {
+    clearTimeout(stalled);
     clearTimeout(timer);
     controller.abort();
   }
 }
 
 // 下载与主动大图预览共享一个视频处理名额，避免同时分配多个大型缓冲区。
-let videoQueue=Promise.resolve();
+const videoQueue=[];
+let videoRunning=false;
+async function drainVideo(){
+  if(videoRunning)return;
+  videoRunning=true;
+  try{
+    while(videoQueue.length)await videoQueue.shift()();
+  }finally{videoRunning=false;}
+}
 chrome.runtime.onMessage.addListener((msg,sender,reply) => {
   if (sender.id !== chrome.runtime.id || msg?.target !== 'offscreen') return false;
   if(sender.url!==chrome.runtime.getURL('background.js') || sender.tab)return false;
@@ -142,11 +183,35 @@ chrome.runtime.onMessage.addListener((msg,sender,reply) => {
     return true;
   }
   if (msg.type === 'release') { release(msg.url); reply({ok:true}); return false; }
+  if(msg.type==='cancel-preview'){
+    if(msg.id)requests.get(msg.id)?.abort();
+    reply({ok:true});return false;
+  }
   if (msg.type === 'fetch') {
+    const controller=new AbortController();
+    if(msg.id)requests.set(msg.id,controller);
+    const run=async()=>{
+      try{return await fetchMedia(msg,controller);}
+      catch{return {ok:false,error:'媒体读取失败',retryable:true};}
+      finally{if(msg.id)requests.delete(msg.id);}
+    };
     if(msg.media?.video){
-      videoQueue=videoQueue.then(()=>fetchMedia(msg));
-      videoQueue.then(reply);
-    }else fetchMedia(msg).then(reply);
+      // 在前一段视频下载结束之前也能取消尚未启动的预览，及时归还预览名额。
+      const start=async()=>{
+        controller.signal.removeEventListener('abort',cancelQueued);
+        reply(await run());
+      };
+      function cancelQueued(){
+        const i=videoQueue.indexOf(start);
+        if(i<0)return;
+        videoQueue.splice(i,1);
+        requests.delete(msg.id);
+        reply({ok:false,cancelled:true});
+      }
+      if(msg.id)controller.signal.addEventListener('abort',cancelQueued,{once:true});
+      videoQueue.push(start);
+      drainVideo();
+    }else run().then(reply);
     return true;
   }
   return false;

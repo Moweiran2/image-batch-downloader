@@ -133,6 +133,10 @@
       <main id="grid" aria-label="媒体列表" class="grid"></main>
       <div id="empty" class="empty" hidden></div>
       <div class="dock">
+      <div id="thumbNotice" hidden>
+        <span id="thumbStatus" role="status" data-icon="gallery"></span>
+        <button type="button" class="mini" id="thumbRetry" data-icon="refresh" hidden>重试缩略图</button>
+      </div>
       <div id="compact" class="compact" hidden>
         <progress id="quickBar" aria-label="下载进度" max="1" value="0"></progress>
         <span id="quickProgress"></span>
@@ -210,6 +214,7 @@
       <span id="viewerLoading" hidden>正在加载原图…</span>
       <div id="viewerFallback" class="viewer-fallback" hidden>
         <strong>暂时无法预览</strong><span>请检查网络和作品访问权限。</span>
+        <button type="button" id="viewerRetry" data-icon="refresh">重新加载</button>
       </div>
       <span id="viewerIdx" class="viewer-idx"></span>
       <button id="viewerPrev" data-icon="left" class="viewer-nav prev" aria-label="上一个" title="上一张（←）"></button>
