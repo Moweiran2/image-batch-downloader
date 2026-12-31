@@ -16,6 +16,7 @@ export const DEFAULTS = {
   naming: '',
   subfolders: '',
   maxVideoMiB: 256,
+  streamHeight: 0, audioLanguage: '', rateKiB: 0, historyDays: 0,
   adaptive: true,
   temporarySites: false,
   historyEnabled: false,
@@ -208,6 +209,10 @@ export async function loadSettings({requireLocal=false}={}) {
   s.maxItems = clampInt(s.maxItems, 50, 3000, 800);
   for(const k of ['naming','subfolders'])s[k]=typeof s[k]==='string'?s[k].trim().slice(0,120):'';
   s.maxVideoMiB=clampInt(s.maxVideoMiB,32,2048,256);
+  s.streamHeight=[480,720,1080,1440,2160].includes(Number(s.streamHeight))?Number(s.streamHeight):0;
+  s.audioLanguage=['zh','ja','en','ko','fr','de','es'].includes(s.audioLanguage)?s.audioLanguage:'';
+  s.rateKiB=Number(s.rateKiB)>0?clampInt(s.rateKiB,128,102400,0):0;
+  s.historyDays=[1,7,30,90].includes(Number(s.historyDays))?Number(s.historyDays):0;
   s.adaptive=s.adaptive!==false;
   s.catalogDetails=s.catalogDetails===true;
   s.temporarySites=s.temporarySites===true;

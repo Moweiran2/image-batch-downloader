@@ -26,7 +26,7 @@ export async function assertCanClearActivity(){
 }
 export async function clearActivity(){
   const keys=await assertCanClearActivity();
-  const views=keys.filter(k=>/^(tool:|governor$|view:|pixiv-picks:|pixiv-overlay:|signedOrigin$|choice-tab:)/.test(k));
+  const views=keys.filter(k=>/^(tool:|artist:|governor$|view:|pixiv-picks:|pixiv-overlay:|signedOrigin$|choice-tab:)/.test(k));
   await session.remove(views);
   await removeEntries(['last']);
   await chrome.storage.local.remove(['ui','pixivProCheckpoint','artistDraft']);

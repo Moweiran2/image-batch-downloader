@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="icons/icon32.png"><link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="center.css"><link rel="stylesheet" href="bili.css">
+<title>B 站工作台 · 媒体下载</title>
+</head>
+<body><div class="shell"><aside>
+<div class="brand"><img src="icons/icon128.png" width="46" alt=""><div>媒体下载<small>v1.9.0</small></div></div>
+<nav><a href="center.html#tasks" data-icon="tasks">任务中心</a><a href="bili.html" aria-current="page" data-icon="play">B 站工作台</a><a href="pixiv-pro.html" data-icon="gallery">Pixiv 工作台</a><a href="tabs.html" data-icon="layers">多标签采集</a><a href="center.html#settings" data-icon="gear">高级设置</a></nav>
+<a href="trust.html" data-icon="shield">隐私与更新</a></aside>
+<main>
+<header><h1>B 站工作台</h1><button id="themeBtn" data-icon="sun" aria-label="切换主题"></button></header>
+<div class="card">
+<h2>读取公开分集</h2>
+<div class="actions"><input id="video" placeholder="粘贴 BV 号或 www.bilibili.com 视频地址" aria-label="视频地址" maxlength="1024"><button id="read" class="primary">读取清单</button></div>
+<p>仅读取 BV 号，忽略分享参数。不携带 Cookie，不请求会员、付费或加密内容。保存时请保持此页打开。</p>
+</div>
+<div id="partsPanel" class="card" hidden><h2 id="title"></h2>
+<div class="inline"><div class="actions"><button id="selectAll">全选</button><button id="none">清空</button><span id="count"></span></div>
+<button id="resolve" class="primary">检查所选资源</button></div>
+<div id="parts"></div>
+<div class="actions"><label><input id="wantMedia" type="checkbox" checked>视频或音轨</label><label><input type="checkbox" id="wantCover">封面</label><label><input id="wantSub" type="checkbox">字幕 SRT</label><label><input id="wantDan" type="checkbox">弹幕 XML</label></div>
+<p>每次检查最多 30 集。只显示公开接口列出的分 P 与合集，最多 500 条。选择字幕或弹幕会访问相应的公开接口。</p></div>
+<div class="card" id="review" hidden><h2>核对画质与保存内容</h2><div id="rows"></div>
+<p id="access"></p><div class="actions"><button class="primary" id="save">授权并保存</button><span id="estimate"></span></div>
+<p>音画在本机合并。每集媒体最多 256 MiB，另受高级设置中更小的限制。此处独立导出，不写入下载历史或恢复记录。失效资源请重新检查。</p></div>
+<div id="foot"><div id="state" role="status">等待输入 BV 号</div><button id="stop" hidden>停止</button></div>
+</main></div>
+<script type="module" src="ui.js"></script><script type="module" src="bili.js"></script>
+</body></html>

@@ -1,4 +1,5 @@
 import {invalid} from './media-format.js';
+import {sleep} from './video-controls.js';
 
 export function streamType(url,hint,mime=''){
   const name=new URL(url).pathname;
@@ -43,7 +44,28 @@ function hlsRange(spec,previous){
   return range(match[2]===undefined?previous:Number(match[2]),Number(match[1]));
 }
 // 严格区分主清单与播放清单。先解析整份清单，再开始获取任何分片。
-function hls(url,source,master=true){
+function chooseVideo(list,limit){
+  const best=(a,b)=>b.bandwidth-a.bandwidth;
+  if(!limit)return list.sort(best)[0];
+  const sized=list.filter(r=>r.height>0&&Number.isFinite(r.height));
+  if(!sized.length)return list.sort(best)[0];
+  const within=sized.filter(r=>r.height<=limit);
+  return within.length?within.sort((a,b)=>b.height-a.height||best(a,b))[0]:
+    sized.sort((a,b)=>a.height-b.height||best(a,b))[0];
+}
+function chooseAudio(list,language){
+  const code=o=>(o.language||o.LANGUAGE||'').toLowerCase();
+  if(language){
+    const exact=list.find(a=>code(a)===language);
+    if(exact)return exact;
+    const alias=l=>({zho:'zh',chi:'zh',jpn:'ja',eng:'en',kor:'ko',deu:'de',fra:'fr',spa:'es'}[l]||l);
+    const primary=l=>alias(l.split('-')[0]);
+    const match=list.find(a=>primary(code(a))===primary(language));
+    if(match)return match;
+  }
+  return list.find(a=>a.DEFAULT==='YES')||list[0];
+}
+function hls(url,source,master=true,prefs={}){
   const lines=source.trim().split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   if(lines[0]!=='#EXTM3U'||lines.length>20000||lines.some(l=>l.length>8192))throw unsupported();
   const variants=[],audio=[],parts=[];
@@ -53,7 +75,8 @@ function hls(url,source,master=true){
     if(line.startsWith('#EXT-X-STREAM-INF:')){
       if(!master||!lines[i+1]||lines[i+1].startsWith('#'))throw unsupported();
       const data=attributes(line);
-      variants.push({url:link(url,lines[++i]),audio:data.AUDIO,bandwidth:+data.BANDWIDTH||0});
+      const height=Number(/^\d+x(\d+)$/i.exec(data.RESOLUTION)?.[1])||0;
+      variants.push({url:link(url,lines[++i]),audio:data.AUDIO,bandwidth:+data.BANDWIDTH||0,height});
     }else if(line.startsWith('#EXT-X-MEDIA:')){
       const a=attributes(line);
       if(a.TYPE==='AUDIO')audio.push(a);
@@ -82,10 +105,10 @@ function hls(url,source,master=true){
   }
   if(variants.length){
     if(parts.length||ended||init||span||seenDuration)throw unsupported();
-    const pick=variants.sort((a,b)=>b.bandwidth-a.bandwidth)[0];
+    const pick=chooseVideo(variants,prefs.height);
     const choices=audio.filter(a=>a['GROUP-ID']===pick.audio);
     if(pick.audio&&!choices.length)throw unsupported();
-    const rendition=choices.find(a=>a.DEFAULT==='YES')||choices[0];
+    const rendition=chooseAudio(choices,prefs.language);
     return {next:pick.url,audio:rendition?.URI?link(url,rendition.URI):''};
   }
   if(!parts.length||!ended||seenDuration||span)throw unsupported();
@@ -168,7 +191,7 @@ function dashTrack(root,period,{adaptation,rep},url,duration){
   return {init:{url:expand(field('initialization'),0)},duration,
     parts:stamps.map((time,i)=>({url:expand(field('media'),i),time:time/scale}))};
 }
-function dash(url,text){
+function dash(url,text,prefs={}){
   if(/<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(text))throw unsupported();
   const root=new DOMParser().parseFromString(text,'application/xml').documentElement;
   const children=root.getElementsByTagName('*');
@@ -185,12 +208,15 @@ function dash(url,text){
       const type=field('contentType')||field('mimeType').split('/')[0];
       if(!['video','audio'].includes(type))continue;
       if(field('mimeType')&&!field('mimeType').endsWith('/mp4'))throw unsupported();
-      (type==='video'?video:audio).push({rep,adaptation,bandwidth:+field('bandwidth')||0});
+      (type==='video'?video:audio).push({rep,adaptation,bandwidth:+field('bandwidth')||0,
+        height:+field('height')||0,language:field('lang')});
     }
   }
   if(!video.length)throw unsupported();
-  return [video,audio].filter(list=>list.length).map(list=>
-    dashTrack(root,period,list.sort((a,b)=>b.bandwidth-a.bandwidth)[0],url,duration));
+  const track=pick=>dashTrack(root,period,pick,url,duration);
+  const result=[track(chooseVideo(video,prefs.height))];
+  if(audio.length)result.push(track(chooseAudio(audio.sort((a,b)=>b.bandwidth-a.bandwidth),prefs.language)));
+  return result;
 }
 
 // 解析 ISO-BMFF 盒边界，拒绝绝对偏移、加密轨道与不完整的 moof/mdat 对。
@@ -357,16 +383,39 @@ async function transmux(track,read,append,counter){
   for(const t of info.tracks.values())if(!t.used)throw incomplete();
 }
 
-export async function mergeStream({url,format,response,append,limit,signal,tick,requestAllowed}){
-  let remaining=limit+4*LIST_LIMIT;
-  async function read({url:target,span},list=false,first=null){
+export async function mergeStream({url,format,response,append,limit,signal,tick,requestAllowed,
+  prefs={},gate=async()=>{},parts}){
+  // 分片完整读入且校验后才会交给转封装，重试不会重复写入一段内容。
+  async function read(part,list=false,first=null){
     const bound=Math.min(remaining,list?LIST_LIMIT:PART_LIMIT);
+    const oversized=()=>invalid('播放清单、分片或视频总大小超过安全上限');
+    await gate();
+    const hit=!list&&await parts?.lookup(part);
+    if(hit){
+      if(hit.length>bound)throw oversized();
+      remaining-=hit.length;
+      tick();
+      return hit;
+    }
+    for(let attempt=0;;attempt++){
+      try{return await readOne(part,list,first,bound,oversized);}
+      catch(e){
+        if(first||signal.aborted||attempt>=2||e.status===429||e.retryAfter||
+           !(e.retryable===true||e instanceof TypeError))throw e;
+        await sleep(350*2**attempt,signal);
+        await gate();
+      }
+    }
+  }
+  let remaining=limit+4*LIST_LIMIT;
+  async function readOne(part,list,first,bound,oversized){
+    const {url:target,span}=part;
     const headers=span?{Range:'bytes='+span.start+'-'+span.end}:undefined;
     const res=first||await fetch(link(url,target),{
       credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal,headers
     });
     tick();
-    requestAllowed(res);
+    try{requestAllowed(res);}catch(e){await res.body?.cancel().catch(()=>{});throw e;}
     const mime=res.headers.get('content-type')||'';
     if(/html|json/i.test(mime)||!list&&/mpegurl|dash\+xml/i.test(mime))throw incomplete();
     if(span){
@@ -375,34 +424,43 @@ export async function mergeStream({url,format,response,append,limit,signal,tick,
         +match[1]!==span.start||+match[2]!==span.end||+match[3]<=span.end)throw badRange();
     }else if(res.status!==200||res.headers.has('content-range'))throw badRange();
     const expected=res.headers.has('content-encoding')?0:Number(res.headers.get('content-length'))||0;
-    const oversized=()=>invalid('播放清单、分片或视频总大小超过安全上限');
     if(expected>bound)throw oversized();
     const body=res.body.getReader(),chunks=[];
     let length=0;
     while(true){
+      await gate();
       const {value,done}=await body.read();
       if(done)break;
       tick();
       length+=value.length;
       if(length>bound)throw oversized();
+      await gate(value.length);
       chunks.push(value);
     }
-    if(!length||expected&&expected!==length||span&&length!==span.end-span.start+1)throw incomplete();
+    if(!length||expected&&expected!==length||span&&length!==span.end-span.start+1){
+      throw Object.assign(new Error('分片响应不完整，已停止合并'),{retryable:true});
+    }
     remaining-=length;
     const bytes=new Uint8Array(length);
     let pos=0;
     for(const c of chunks){bytes.set(c,pos);pos+=c.length;}
-    return list?new TextDecoder('utf-8',{fatal:true}).decode(bytes):bytes;
+    if(list){
+      parts?.manifest(target,res);
+      try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{throw incomplete();}
+    }
+    await parts?.remember(part,res,bytes);
+    return bytes;
   }
   const source=await read({url},true,response);
   let tracks;
   if(format==='hls'){
-    const pick=hls(url,source);
+    const pick=hls(url,source,true,prefs);
     if(pick.next){
       tracks=[hls(pick.next,await read({url:pick.next},true),false)];
       if(pick.audio)tracks.push(hls(pick.audio,await read({url:pick.audio},true),false));
     }else tracks=[pick];
-  }else tracks=dash(url,source);
+  }else tracks=dash(url,source,prefs);
+  parts?.prepare(tracks);
   const counter={value:0};
   if(tracks.length===1&&!tracks[0].init)return transmux(tracks[0],read,append,counter);
   if(tracks.some(t=>!t.init)||tracks.length>1&&Math.abs(tracks[0].duration-tracks[1].duration)>1)throw unsupported();
@@ -420,3 +478,5 @@ export async function mergeStream({url,format,response,append,limit,signal,tick,
   }
   for(const stream of info)for(const t of stream.tracks.values())if(!t.used)throw incomplete();
 }
+
+export {inspect,boxes,combine,fragment};

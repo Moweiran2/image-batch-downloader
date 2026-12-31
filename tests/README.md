@@ -5,7 +5,7 @@
 ## 离线测试
 
 ```sh
-node --test tests/transfer.test.mjs tests/worker.test.mjs tests/pixiv.test.mjs tests/privacy-switch.test.mjs tests/save.test.mjs tests/bili.test.mjs tests/preview.test.mjs
+npm --prefix tests test
 ```
 
 - `transfer.test.mjs` 直接加载扩展的传输和设置模块，模拟网络响应、浏览器存储和工作线程。用例检查预览与下载并发、续传范围、校验标识、服务器拒绝与重试、配置读取失败、缓存隔离、临时读错和清理失败。
@@ -37,4 +37,15 @@ node --test tests/edge-resume.cjs
 
 ## 自动运行
 
-`.github/workflows/resume.yml` 定义了推送至 main、拉取请求和手动运行三种触发方式。Linux 运行传输、写入、Pixiv、隐私和保存测试，Windows 运行真实 Edge 测试。封面和预览用例还需在本地执行，可在仓库根目录运行 `npm --prefix tests test` 一次执行全部离线用例。工作流仅需读取源码，不发布版本、安装包或浏览器数据。
+当前仓库的 [GitHub Actions 工作流](../.github/workflows/resume.yml) 在推送至 main、拉取请求和手动触发时，运行其中列出的 Node 测试与 Edge 恢复测试。上方的完整离线命令会额外覆盖预览、封面以及 1.9.0 新增模块。
+
+[完整回归配置示例](regression.example.yml) 供有工作流管理权限的维护者使用。示例使用 Node.js 24，Linux 运行全部离线用例，Windows 运行三个 Edge 测试文件以及视频分片恢复和音画合并测试。示例文件放在 tests 目录，不会自动触发。可在 Windows PowerShell 中手动运行完整 Edge 回归。
+
+```powershell
+npm --prefix tests ci --ignore-scripts --no-audit --no-fund
+npm --prefix tests run test:edge
+$env:VIDEO190_EDGE = '1'
+node --test --test-concurrency=1 --test-name-pattern="real Edge" tests/video190.test.mjs tests/bilimux190.test.mjs
+```
+
+测试使用隔离配置与合成数据，请勿使用日常浏览器配置目录。

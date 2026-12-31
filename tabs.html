@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多标签采集 · 批量图片下载器</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="tabs.css">
+</head>
+<body>
+<main>
+<header>
+  <img width="44" height="44" alt="" src="icons/icon128.png">
+  <h1>多标签采集</h1>
+  <a data-icon="tasks" href="center.html#tasks" target="_blank" rel="noopener">任务中心</a>
+  <button id="themeBtn" class="icon-btn" aria-label="切换主题"></button>
+</header>
+<div class="note" data-icon="shield">仅扫描勾选的已授权普通网页，不携带登录凭据。跳过无痕窗口、Pixiv、X、敏感链接与未授权媒体。关闭页面后清除当前列表。</div>
+<div class="layout">
+  <section>
+    <div class="bar"><h2>当前窗口</h2><button id="refresh" data-icon="refresh">刷新</button></div>
+    <p id="tip">选择最多 16 个已加载的标签页。</p>
+    <div id="sources"></div>
+    <button id="scan" data-icon="scan" class="primary" disabled>采集所选标签</button>
+  </section>
+  <section>
+    <div class="bar"><h2>按标签整理</h2><button id="clear" data-icon="clear" disabled>清空结果</button></div>
+    <div class="filters">
+      <label><input type="checkbox" value="image" checked>图片</label>
+      <label><input type="checkbox" value="video" checked>视频</label>
+      <label><input type="checkbox" value="animation" checked>动图</label>
+      <button id="toggle" class="line" disabled>全选当前</button>
+    </div>
+    <p id="summary" role="status">采集后可按类型筛选，逐项勾选。仅保留已授权的 HTTPS 媒体直链，最多 500 项。</p>
+    <div id="results"></div>
+    <footer>
+      <div><strong id="picked">已选 0 项</strong><p id="folder"></p></div>
+      <button id="save" data-icon="download" class="primary" disabled>下载选中</button>
+    </footer>
+  </section>
+</div>
+</main>
+<script type="module" src="ui.js"></script>
+<script type="module" src="tabs.js"></script>
+</body>
+</html>

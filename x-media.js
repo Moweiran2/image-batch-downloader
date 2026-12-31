@@ -132,6 +132,11 @@ export async function readX(tabId,url,scrollDelay=0){
 // 把页面视为不可信输入。只采用本次扫描看到的帖子与 X 视频 CDN 完整 MP4。
 const pathOf=raw=>{try{return new URL(raw).pathname;}catch{return '';}};
 const mediaKey=raw=>pathOf(raw).match(/\/(?:ext_tw_video|amplify_video|tweet_video)(?:_thumb)?\/([^./]+)/)?.[1];
+export function videoIdentity(item){
+  if(!item.postId||!(item.kind==='video'||item.motionVideo)||!item.url.startsWith('https://video.twimg.com/'))return '';
+  const key=mediaKey(item.url);
+  return key?item.postId+'|'+key:'';
+}
 function file(row){
   const url=row?.url;
   if(typeof url!=='string'||url.length>2048||!/^https:\/\/video\.twimg\.com\/[\w.\/-]+\.mp4(?:\?|$)/.test(url))return null;
@@ -140,7 +145,43 @@ function file(row){
   const size=path.match(/\/(\d{2,5})x(\d{2,5})\//);
   return {url,width:Number(size?.[1])||0,height:Number(size?.[2])||0,bitrate:Math.max(0,Number(row.bitrate)||0)};
 }
-export function mergeX(scan,extra,quality){
+// 仅在当前图库的内存里记住缺项和滚动位置。页面快照、下载消息与报告不携带这些标记。
+const ledgers=new WeakMap();
+export function feedRecord(page){
+  return ledgers.get(page);
+}
+export function reconcileFeed(page,items,previous,update={}){
+  const current=ledgers.get(page);
+  const state={...previous,...current,...update};
+  const found=new Map();
+  for(const item of items){
+    if(!item.postId||!(item.kind==='video'||item.motionVideo))continue;
+    if(!found.has(item.postId))found.set(item.postId,new Set());
+    const keys=found.get(item.postId);
+    const media=mediaKey(item.url);
+    if(media)keys.add('k'+media);
+    if(item.mediaIndex)keys.add('i'+item.mediaIndex);
+  }
+  const pending=new Map(previous?.pending);
+  for(const [key,hint] of current?.pending||[]){
+    pending.set(key,hint.position==null&&pending.has(key)?pending.get(key):hint);
+  }
+  const missing=new Set();
+  for(const [key,hint] of pending){
+    const keys=found.get(hint.id);
+    if(keys&&(!hint.token||keys.has(hint.token)))pending.delete(key);
+    else missing.add(hint.id);
+  }
+  state.pending=pending;
+  if(state.x){
+    page.xUnresolved=missing.size;
+    delete page.xFallback;
+    if(state.detail&&missing.has(state.detail))page.xFallback=state.detail;
+  }
+  ledgers.set(page,state);
+  return state;
+}
+export function mergeX(scan,extra,quality,position){
   const {page,items}=scan;
   const posts=Array.isArray(page.xPosts)?page.xPosts:[];
   const seen=new Set(items.map(item=>item.url));
@@ -167,7 +208,7 @@ export function mergeX(scan,extra,quality){
       let group=groups.get(groupId);
       if(!group){
         group={id:row.id,key,thumb,index:number,choices:new Map(),motion:false,
-          authorName:hint.authorName||'',publishedAt:hint.publishedAt||0};
+          authorName:hint.authorName||'',publishedAt:hint.publishedAt||0,secondary:!!hint.secondary};
         groups.set(groupId,group);
       }
       group.thumb||=thumb;
@@ -177,7 +218,7 @@ export function mergeX(scan,extra,quality){
       if(!prev||prev.bitrate<choice.bitrate)group.choices.set(choice.url,choice);
     }
   }
-  for(const {id,key,thumb,index,choices,motion,authorName,publishedAt} of groups.values()){
+  for(const {id,key,thumb,index,choices,motion,authorName,publishedAt,secondary} of groups.values()){
     const found=items.find(entry=>entry.postId===id&&movies(entry)&&
       (choices.has(entry.url)||(key&&mediaKey(entry.url)===key)||
       (!key&&!mediaKey(entry.url)&&thumb&&pathOf(thumb)===pathOf(entry.thumb))));
@@ -200,7 +241,7 @@ export function mergeX(scan,extra,quality){
     const best=variants[0];
     const animation=motion||!!found?.motionVideo;
     const meta={kind:animation?'animation':'video',motionVideo:animation,ext:'mp4',postId:id,
-      authorName:authorName||found?.authorName||'',publishedAt:publishedAt||found?.publishedAt||0,
+      secondary:secondary||!!found?.secondary,authorName:authorName||found?.authorName||'',publishedAt:publishedAt||found?.publishedAt||0,
       mediaIndex:index||found?.mediaIndex||0,from:'video',thumb:thumb||found?.thumb||''};
     if(found){
       Object.assign(found,meta);
@@ -219,16 +260,16 @@ export function mergeX(scan,extra,quality){
     }
   }
   // 按每个媒体核对尚未解析的项，最后按帖子数提示用户。
-  const unresolved=new Set();
+  const pending=new Map();
   for(const post of posts){
-    if(!post.kind)continue;
+    if(!post.kind||!/^[1-9]\d{0,19}$/.test(post.id))continue;
     const key=mediaKey(post.thumb);
-    if(!items.some(item=>movies(item)&&item.postId===post.id&&
-      (key?mediaKey(item.url)===key:!post.index||!item.mediaIndex||post.index===item.mediaIndex)))unresolved.add(post.id);
+    const token=key?'k'+key:post.index?'i'+post.index:'';
+    pending.set(post.id+'|'+token,{id:post.id,token,position});
   }
-  page.xUnresolved=unresolved.size;
-  const current=new URL(page.url).pathname.match(/^\/(?:\w+|i\/web)\/status(?:es)?\/(\d{1,20})(?:\/|$)/)?.[1];
-  if(current&&unresolved.has(current))page.xFallback=current;
+  const detail=new URL(page.url).pathname.match(/^\/(?:\w+|i\/web)\/status(?:es)?\/(\d{1,20})(?:\/|$)/)?.[1];
+  ledgers.set(page,{pending,x:true,detail});
+  reconcileFeed(page,items);
   delete page.xPosts;
   // 识别完成后，传给图库、预览和任务队列的来源只保留站点。
   page.url=new URL(page.url).origin+'/';

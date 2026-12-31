@@ -2,8 +2,8 @@
   "name": "media-resume-tests",
   "private": true,
   "scripts": {
-    "test": "node --test transfer.test.mjs worker.test.mjs pixiv.test.mjs privacy-switch.test.mjs save.test.mjs bili.test.mjs preview.test.mjs",
-    "test:edge": "node --test edge-resume.cjs"
+    "test": "node --test \"*.test.mjs\"",
+    "test:edge": "node --test --test-concurrency=1 edge-resume.cjs edge-feed.cjs edge-desk.cjs"
   },
   "devDependencies": {
     "playwright-core": "1.62.1"

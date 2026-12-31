@@ -32,6 +32,7 @@
     </nav>
     <form class="flex" id="query" autocomplete="off">
       <input class="grow" name="q" id="q" placeholder="画师编号或 Pixiv 个人主页链接" aria-label="编号、链接或搜索词" maxlength="12000">
+      <label class="flex" id="withNovels"><input type="checkbox" name="novels" id="novels"> 包含小说</label>
       <div class="flex" id="bookmarks" hidden>
         <input name="tag" placeholder="收藏标签（可选）" aria-label="收藏标签" maxlength="120">
         <select name="rest" aria-label="公开范围"><option value="show">公开收藏</option><option value="hide">本人的非公开收藏</option></select>
@@ -89,6 +90,7 @@
     <section class="results">
       <div class="flex top">
         <h2 class="grow" id="range">作品清单</h2>
+        <button id="pickNew" hidden>仅选新增</button>
         <button id="fresh" class="line" data-icon="refresh">查新</button>
         <button id="next" class="line" data-icon="right">继续翻页</button>
         <button id="clear" class="icon-btn" data-icon="clear" title="清空当前清单" aria-label="清空当前清单"></button>
@@ -102,6 +104,18 @@
           <option value="default">来源顺序</option><option value="date">最新发布</option><option value="bookmarks">收藏最多</option>
           <option value="pages">页数最多</option><option value="size">像素最高</option>
         </select>
+      </div>
+      <div class="notice flex" id="missingWorks" hidden>
+        <span class="grow"></span>
+        <button class="line" id="retryWorks">重试漏项</button>
+      </div>
+      <div class="notice flex" id="batch" hidden>
+        <div class="grow">
+          <strong id="batchTitle"></strong>
+          <progress id="batchProgress" aria-label="本批处理进度" max="1" value="0"></progress>
+          <p id="batchNote"></p>
+        </div>
+        <a href="center.html#tasks" target="_blank" rel="noopener noreferrer">任务中心</a>
       </div>
       <div id="unknown" class="flex" hidden>
         <span class="grow"></span>
@@ -137,6 +151,10 @@
     </div>
     <div class="flex">
       <div class="grow"><strong id="picked">已选 0 件</strong><small class="muted" id="breakdown"></small></div>
+      <select id="book" aria-label="小说导出格式" hidden>
+        <option value="txt">小说 · TXT</option>
+        <option value="epub">小说 · EPUB</option>
+      </select>
       <select id="format" aria-label="动图导出格式">
         <option value="zip">动图 · 原始 ZIP + 时间表</option>
         <option value="webp">动图 · 动态 WebP</option>

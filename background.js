@@ -12,7 +12,7 @@ import {prepare,finishChoice,retryLocation} from './delivery.js';
 import {initPixivWatch,clearWatches} from './pixiv-watch.js';
 import {rememberSites,expireSites,untrackSites,retryAlarm} from './permissions.js';
 import {allowed,health,boot,cooling,blocked,resetLimits} from './governor.js';
-import {scopedIdentity,historyList,removeHistory} from './journal.js';
+import {scopedIdentity,historyList,removeHistory,expireHistory} from './journal.js';
 initPixivWatch();
 let adaptive=true,videoMiB=256;
 function cleanupWarning(){
@@ -57,6 +57,7 @@ function report(){
       historySkipped,error,workId,pixivId,postId,kind}=j;
     rows.push({id,batch,state,index,total,kind:mediaKind||kind||'image',original,strict,actualWidth,actualHeight,
       bytes,resumedBytes,historySkipped,error,work:workId||pixivId||postId||'',name:j.name||j.title,
+      held:!!j.held,activeVideo:currentVideo.has(id),transfer:transfers.get(currentVideo.get(id)),
       fallback:fellBack(j),retryAfter:Math.ceil(cooling(j)/1000),attempt:j.attempt||0,
       verified:!!(j.original&&j.width===actualWidth&&j.height===actualHeight),upgraded:jobs.get(j.upgradeId)?.state==='done'});
   }
@@ -67,6 +68,12 @@ const jobs = new Map();
 let privateSummary=null,pruning=false;
 const live = new Set();
 const urlLocks = new Map();
+// 扩展页与服务工作线程可以访问偏好。注入网页的勾选/扫描代码只通过受检消息通信。
+async function restrictStorage(){
+  try{
+    await Promise.all(['local','sync','session'].map(k=>chrome.storage[k].setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'})));
+  }catch{warning='未能限制网页脚本读取本机偏好，请重新加载扩展';}
+}
 const storage = chrome.storage.session;
 const action = chrome.action;
 const dnr = chrome.declarativeNetRequest;
@@ -83,7 +90,15 @@ function stored(j){
   return j;
 }
 let paused=false,historyEnabled=false,resumeEnabled=false,privateUI=false;
-const transfers=new Map();
+const transfers=new Map(), currentVideo=new Map();
+let videoPrefs={};
+const historyAlarm='expire-download-history';
+async function historyPolicy(opts){
+  const days=opts.historyEnabled&&opts.historyDays;
+  if(!days){await chrome.alarms.clear(historyAlarm);return;}
+  if(!await chrome.alarms.get(historyAlarm))await chrome.alarms.create(historyAlarm,{periodInMinutes:360});
+  await expireHistory(days);
+}
 const offline=()=>globalThis.navigator?.onLine===false;
 let writing=Promise.resolve();
 function saveInOrder(task){
@@ -134,6 +149,8 @@ async function syncPrefs(){
   privateUI=!!place.privateMode;
   limit=opts.concurrency;
   adaptive=opts.adaptive;videoMiB=opts.maxVideoMiB;
+  videoPrefs={audioLanguage:opts.audioLanguage,streamHeight:opts.streamHeight,rateKiB:opts.rateKiB};
+  historyPolicy(opts).catch(()=>{warning='下载历史自动清理暂不可用，请手动核对。';});
   for(const j of jobs.values()){
     if(!historyEnabled){j.history=false;delete j.historyKey;}
     if(!resumeEnabled){j.resume=false;j.recoverable=false;}
@@ -231,6 +248,7 @@ async function retrieve(url, page, expected, privateMode=false, media={}, signal
     // 同一地址排队期间，用户可能撤销过登录授权。在请求前重新确认。
     const authorized=playlist||media.imported?'':await loginFor(source,privateMode);
     signal?.throwIfAborted();
+    if(media.video)Object.assign(media,videoPrefs,{transferPaused:!!(media.transfer&&paused)});
     const id=signal?crypto.randomUUID():null;
     const cancel=()=>chrome.runtime.sendMessage({target:'offscreen',type:'cancel-preview',id}).catch(()=>{});
     signal?.addEventListener('abort',cancel,{once:true});
@@ -420,7 +438,7 @@ async function processJob(j) {
   const media={
     stream:j.stream,imported:j.imported,maxVideoMiB:j.maxVideoMiB||videoMiB,
     video,motionVideo:j.motionVideo,animation:j.mediaKind==='animation',
-    mediaKinds:j.mediaKinds,digest:!!(j.dedupe||j.history&&!keyBefore),
+    mediaKinds:j.mediaKinds,digest:!!(j.dedupe||j.history&&(!keyBefore||j.scope==='smart'&&j.directory)),
     minWidth:!video&&j.strict?j.minWidth:0,minHeight:!video&&j.strict?j.minHeight:0
   };
   let img;
@@ -443,10 +461,12 @@ async function processJob(j) {
       media.expires=j.expires;
       media.transfer=crypto.randomUUID();
       transfers.set(media.transfer,{time:Date.now()});
+      if(video)currentVideo.set(j.id,media.transfer);
       try{
         img=await retrieve(url,j.page,j.original?{width:j.width,height:j.height}:null,j.privateMode,media);
       }catch(e){img={ok:false,error:e.message,retryable:true};}
-      finally{transfers.delete(media.transfer);}
+      finally{transfers.delete(media.transfer);if(video)currentVideo.delete(j.id);}
+      if(img?.cancelled)return finish(j,'cancelled');
       if(img?.status===429||img?.retryAfter){
         return coolJob(j,img.retryAfter);
       }
@@ -460,6 +480,8 @@ async function processJob(j) {
   }
   if(!img?.ok)return finish(j,'failed',(mainOnly?'未保存原始文件 · ':'')+[...new Set(errors)].join(' / '));
   j.blob=img.url;
+  delete j.content;
+  if(j.history&&j.scope==='smart'&&j.directory&&!video&&img.digest)j.content=img.digest;
   j.bytes=img.bytes||img.size||0;
   j.reused=!!img.reused;j.stream=img.stream||j.stream;
   j.resumedBytes=img.resumedBytes||0;
@@ -536,7 +558,7 @@ function schedule() {
     let videoBusy=[...live].some(id=>videoJob(jobs.get(id)));
     for (const j of jobs.values()) {
       if (live.size>=limit) break;
-      if (j.state!=='queued'||!allowed(j,live,jobs,adaptive)) continue;
+      if (j.state!=='queued'||j.held||!allowed(j,live,jobs,adaptive)) continue;
       if (j.kind==='work' && resolving) continue;
       // 每次只保存一个视频，排队中的其他视频不占用图片并发名额。
       if (videoJob(j)) {
@@ -614,6 +636,10 @@ function interrupted(j,e){
 async function controlQueue(stop){
   paused=stop;
   await storage.set({queuePaused:paused});
+  if(currentVideo.size){
+    const res=await chrome.runtime.sendMessage({target:'offscreen',type:'transfer-pause',paused}).catch(()=>null);
+    if(!res?.ok&&currentVideo.size)warning='视频暂停状态暂无法确认，请查看传输进度';
+  }
   if(!paused){
     const confirmed=[];
     for(const j of jobs.values())if(j.recovered){delete j.recovered;confirmed.push(j);}
@@ -707,7 +733,7 @@ async function restore() {
   restoring=false;
   schedule();
 }
-const ready = restore().catch(e=>{warning='队列恢复失败：'+e.message; console.error(warning);});
+const ready = restrictStorage().then(restore).catch(e=>{warning='队列恢复失败：'+e.message; console.error(warning);});
 let mutating=Promise.resolve(),prefsReady=Promise.resolve();
 chrome.storage.onChanged.addListener((changes,area)=>{
   if(area!=='local'||!['historyEnabled','resumeEnabled','locationRevision','preferences'].some(k=>changes[k]))return;
@@ -891,6 +917,7 @@ async function change(msg,redirect=null) {
     }
     j.state=retry ? 'queued':'cancelled';
     delete j.limited;
+    delete j.held;
     delete j.chooseAgain;
     delete j.recovered;
     delete j.downloadId;
@@ -973,7 +1000,7 @@ async function submit(request){
   }
   return {...result,location:target.label};
 }
-const messages=new Set(['report','tool-media','temporary-grants','expire-grants','history-list','remove-history','transfer-stats','purge-cache','pause-queue','resume-queue','retry-original','clear-history','storage-stats','clear-activity','finish-choice','pixiv-picker','download-author','stop-author','work-pages','enqueue','status','retry','cancel','clear','preview','probe-kind','release-preview']);
+const messages=new Set(['job-control','report','tool-media','temporary-grants','expire-grants','history-list','remove-history','transfer-stats','purge-cache','pause-queue','resume-queue','retry-original','clear-history','storage-stats','clear-activity','finish-choice','pixiv-picker','download-author','stop-author','work-pages','enqueue','status','retry','cancel','clear','preview','probe-kind','release-preview']);
 // 同时最多三个后台预览，另留一个名额给用户主动打开的大图或播放器。
 let previews=0;
 const previewQueue=[];
@@ -1009,6 +1036,24 @@ async function handle(msg,sender,signal) {
   if(msg.type==='temporary-grants')return serialize(()=>rememberSites(msg.origins));
   if(msg.type==='expire-grants'){await endGrants(true);return {ok:true};}
   if(msg.type==='report')return report();
+  if(msg.type==='job-control')return serialize(async()=>{
+    const j=jobs.get(msg.id);
+    if(!j||privateUI||j.privateMode)throw Error('任务不可用');
+    if(msg.action==='cancel'&&currentVideo.has(j.id)){
+      const result=await chrome.runtime.sendMessage({target:'offscreen',type:'transfer-cancel',id:currentVideo.get(j.id)});
+      if(!result?.cancelled)throw Error('当前文件已结束读取或尚未连接，请刷新状态');
+      return {ok:true};
+    }
+    if(!['queued','waiting'].includes(j.state))throw Error('任务状态已更新，请重新选择');
+    if(msg.action==='cancel'){
+      delete j.held;
+      await finish(j,'cancelled');
+    }else if(['hold','start'].includes(msg.action)&&j.state==='queued'){
+      if(msg.action==='hold')j.held=true;else delete j.held;
+      await persist(j);schedule();
+    }else throw Error('请重新选择任务');
+    return {ok:true};
+  });
   if(msg.type==='history-list'){
     await writing;return {ok:true,rows:historyEnabled&&!privateUI?await historyList():[],enabled:historyEnabled&&!privateUI};
   }
@@ -1162,4 +1207,5 @@ const retryGrants=()=>ready.then(()=>endGrants()).catch(()=>{});
 chrome.runtime.onStartup.addListener(retryGrants);
 chrome.alarms.onAlarm.addListener(alarm=>{
   if(alarm.name===retryAlarm)retryGrants();
+  if(alarm.name===historyAlarm)ready.then(()=>loadSettings({requireLocal:true})).then(historyPolicy).catch(()=>{warning='下载历史自动清理未完成';});
 });

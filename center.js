@@ -68,15 +68,25 @@ function showJobs(){
   const jobs=$('jobs');jobs.replaceChildren();
   if(!rows.length)jobs.append(node('p',last.private?'无痕模式仅显示汇总。':'暂无匹配任务。'));
   for(const r of rows.slice(0,taskLimit)){
-    const info=[r.work&&'#'+r.work,r.index&&r.total>1&&r.index+'/'+r.total,r.actualWidth&&r.actualWidth+' × '+r.actualHeight,
+    const live=r.transfer;
+    const info=[r.held&&'单项暂停',live?.bytes&&(size(live.bytes)+(live.total?' / '+size(live.total):'')),live?.speed&&!last.summary.paused&&size(live.speed)+'/s',
+      r.work&&'#'+r.work,r.index&&r.total>1&&r.index+'/'+r.total,r.actualWidth&&r.actualWidth+' × '+r.actualHeight,
       r.bytes&&size(r.bytes),r.resumedBytes&&'已续传 '+size(r.resumedBytes),r.verified&&'尺寸已核对',r.historySkipped&&'已在历史中',
       r.fallback&&(r.upgraded?'原件已补下':'使用备用地址'),r.error,pending(r)&&r.retryAfter&&'等待 '+r.retryAfter+' 秒'].filter(Boolean);
-    const row=drawRow(r.name,info.join('  ·  '),statusNames[r.state],r.state==='failed'?'bad':r.state==='done'?'good':'');
+    const row=drawRow(r.name,info.join('  ·  '),r.held?'已暂停':statusNames[r.state],r.state==='failed'?'bad':r.state==='done'?'good':'');
     if(r.state==='failed'||r.fallback&&!r.upgraded){
       const retry=node('button',r.state==='failed'?'重试':'补下');
       retry.onclick=run(async()=>{await send(r.state==='failed'?'retry':'retry-original',{id:r.id});await refresh();});
       row.append(retry);
     }
+    const control=(action,label)=>{
+      const b=node('button',label);
+      b.onclick=run(async()=>{if(action==='cancel'&&!confirm('取消此项？未完成的视频将丢弃临时进度。'))return;
+        await send('job-control',{id:r.id,action});await refresh();});
+      row.append(b);
+    };
+    if(r.state==='queued')control(r.held?'start':'hold',r.held?'继续':'暂停');
+    if(r.activeVideo||['queued','waiting'].includes(r.state))control('cancel','取消');
     jobs.append(row);
   }
   $('moreTasks').hidden=rows.length<=taskLimit;
@@ -96,7 +106,8 @@ async function refresh(){
     $('stats').replaceChildren(...['总任务','已保存','去重','失败','回退'].map((t,i)=>{
       const d=node('div','');d.append(node('strong',[s.total,s.done,s.duplicate,s.failed,s.fallback][i]||0),node('span',t,'muted'));return d;
     }));
-    const gaps=[s.warning,s.notRecoverable&&s.notRecoverable+' 项不支持跨会话恢复',s.unresolved&&s.unresolved+' 部作品尚未展开',
+    const held=last.rows.filter(r=>r.held&&pending(r)).length;
+    const gaps=[held&&held+' 项已单独暂停，在明细中继续',s.warning,s.notRecoverable&&s.notRecoverable+' 项不支持跨会话恢复',s.unresolved&&s.unresolved+' 部作品尚未展开',
       s.recovered&&'检测到中断任务，点击继续以重新连接来源',s.failed&&'失败项不会计入已保存',s.cancelled&&s.cancelled+' 项已取消'].filter(Boolean);
     $('issue').hidden=!gaps.length;$('issue').textContent=gaps.join(' · ');
     $('pause').textContent=s.paused?'继续队列':'暂停队列';$('pause').dataset.icon=s.paused?'play':'stop';
@@ -186,7 +197,7 @@ click('importLinks',async()=>{
     $('urls').value='';clearLinks();location.hash='tasks';
   }finally{$('importLinks').disabled=!batches.length;}
 });
-const advanced=['historyScope','catalogDetails','naming','subfolders','maxVideoMiB','adaptive','temporarySites'];
+const advanced=['historyScope','catalogDetails','naming','subfolders','maxVideoMiB','streamHeight','audioLanguage','rateKiB','historyDays','adaptive','temporarySites'];
 function patch(){
   return Object.fromEntries(advanced.map(k=>[k,$(k).type==='checkbox'?$(k).checked:$(k).value]));
 }
@@ -237,7 +248,9 @@ click('expire',async()=>{
 });
 click('purge',async()=>{await send('purge-cache');await cache();});
 click('apply',async()=>{
-  if(!$('maxVideoMiB').reportValidity())return;
+  if(!$('maxVideoMiB').reportValidity()||!$('rateKiB').reportValidity())return;
+  const days=Number($('historyDays').value);
+  if(days&&days!==(await loadSettings()).historyDays&&!confirm('保存后会清除超过 '+days+' 天的去重记录，不会删除文件。继续吗？'))return;
   await saveSettings(patch());
   const language=$('language').value;
   const old=(await chrome.storage.local.get('language')).language||'zh';
@@ -245,7 +258,7 @@ click('apply',async()=>{
   if(old!==language)location.reload();
   else{toast('高级设置已保存');await settings();}
 });
-const transferable=Object.keys(DEFAULTS).filter(k=>!['resumeEnabled','historyEnabled','catalogDetails','historyScope','temporarySites','includeDataUrls'].includes(k));
+const transferable=Object.keys(DEFAULTS).filter(k=>!['resumeEnabled','historyEnabled','catalogDetails','historyScope','historyDays','temporarySites','includeDataUrls'].includes(k));
 click('backup',async()=>{
   const opts=await loadSettings();
   const {theme,accent,language}=await chrome.storage.local.get(['theme','accent','language']);

@@ -31,3 +31,5 @@ progress::-webkit-progress-value{background:var(--selected);border-radius:5px;tr
 .tile span,.tile small{display:block;margin:1px 10px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.tile small{color:var(--muted)}
 .toast{position:fixed;bottom:30px}#log{white-space:pre-wrap}#tokens button{font-size:12px}
 @media(max-width:800px){.shell{display:block}aside{position:static;height:auto;padding:15px 0 0;gap:10px}aside>a{position:absolute;right:3%;top:15px}nav{display:flex;overflow:auto}nav a{white-space:nowrap;padding:10px}main{padding-top:16px}.card{padding:16px}.stats strong{font-size:20px}.inline,.row,.field{flex-wrap:wrap}header{margin-bottom:14px}.row .grow{min-width:100px}.field input:not([type=number]){width:100%}}
+
+@media(min-width:801px){aside{overflow-y:auto;box-sizing:border-box} .row{flex-wrap:wrap}.row .grow{min-width:110px}}

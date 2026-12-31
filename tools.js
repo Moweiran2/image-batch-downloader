@@ -38,7 +38,7 @@ async function converted(blob,format,quality){
 }
 export function setupTools({$,node,size,click,run,destination,send,toast}){
   const links=new Map();
-  let local=[],chosen=new Set(),shown=[],similarOnly=false,limit=60,sources=[],busy=false,stopped=false;
+  let capped=false,local=[],chosen=new Set(),shown=[],similarOnly=false,limit=60,sources=[],busy=false,stopped=false;
   function revoke(zone){
     for(const url of links.get(zone)||[])URL.revokeObjectURL(url);
     links.set(zone,[]);
@@ -47,7 +47,7 @@ export function setupTools({$,node,size,click,run,destination,send,toast}){
     const url=URL.createObjectURL(file);
     links.get(zone).push(url);return url;
   }
-  function selected(){ $('libStats').textContent=shown.length+' 个文件 · 已选 '+chosen.size; }
+  function selected(){ $('libStats').textContent=shown.length+' 个文件 · 已选 '+chosen.size+(capped?' · 已达 10,000 项上限，请分目录扫描':''); }
   function tile(zone,r,file){
     const el=node(zone==='files'?'label':'div','','tile');
     const video=file.type.startsWith('video/'),image=document.createElement(video?'video':'img');
@@ -59,7 +59,7 @@ export function setupTools({$,node,size,click,run,destination,send,toast}){
       check.onchange=()=>{if(check.checked)chosen.add(r);else chosen.delete(r);selected();};
       el.append(check);
     }
-    el.append(image,name,node('small',(r.group?'组 '+r.group+' · ':'')+size(r.size)));
+    el.append(image,name,node('small',(r.group?'组 '+r.group+' · ':'')+(r.dim?r.dim+' · ':'')+size(r.size)));
     $(zone).append(el);
   }
   function draw(){
@@ -96,7 +96,7 @@ export function setupTools({$,node,size,click,run,destination,send,toast}){
     const folder=await window.showDirectoryPicker({mode:'read',id:'media-library'}),items=[];
     async function scan(dir,path,level){
       for await(const entry of dir.values()){
-        if(items.length>=3000)return;
+        if(items.length>=10000){capped=true;return;}
         if(entry.kind==='directory'){
           if(level<12)await scan(entry,path+entry.name+'/',level+1);
           continue;
@@ -106,12 +106,21 @@ export function setupTools({$,node,size,click,run,destination,send,toast}){
         if(f)items.push({file:f,name:path+f.name,size:f.size,time:f.lastModified});
       }
     }
-    $('libStats').textContent='读取中…';await scan(folder,'',0);
-    local=items;chosen.clear();similarOnly=false;limit=60;draw();
+    capped=false;$('libStats').textContent='读取中…';await scan(folder,'',0);
+    local=items;$('bestLocal').disabled=true;chosen.clear();similarOnly=false;limit=60;draw();
   });
   $('fileSearch').oninput=$('sort').onchange=draw;
   click('moreFiles',()=>{limit+=60;draw();});
   click('allLocal',()=>{if(shown.every(r=>chosen.has(r)))for(const r of shown)chosen.delete(r);else for(const r of shown)chosen.add(r);draw();});
+  click('bestLocal',()=>{
+    if(busy)return;
+    const best=new Map();
+    for(const r of shown)if(r.group&&(!best.has(r.group)||r.pixels>best.get(r.group).pixels))best.set(r.group,r);
+    if(!best.size)throw Error('请先检查相似图片');
+    for(const r of shown)if(r.group)chosen.delete(r);
+    for(const r of best.values())chosen.add(r);
+    draw();toast('已按像素选择 '+best.size+' 张候选。请核对相似组，不会删除文件。');
+  });
   click('allFiles',()=>{similarOnly=false;draw();});
   click('useFiles',()=>{if(!chosen.size)throw Error('请先勾选文件');set([...chosen]);location.hash='tools';});
   $('sources').onchange=run(()=>{set(Array.from($('sources').files,f=>({file:f,name:f.name})));$('sources').value='';});
@@ -163,7 +172,12 @@ export function setupTools({$,node,size,click,run,destination,send,toast}){
           let {blob,ext}=await get(r);
           if(stopped)break;
           if(compare){
-            const sig=await signature(blob);
+            if(library){
+          const source=await createImageBitmap(blob);
+          r.pixels=source.width*source.height;r.dim=source.width+'×'+source.height;
+          source.close();
+        }
+        const sig=await signature(blob);
             if(!r.size)r.size=blob.size;
             const other=refs.find(x=>close(x.sig,sig));
             if(!other){
@@ -199,7 +213,7 @@ export function setupTools({$,node,size,click,run,destination,send,toast}){
         finally{$('toolProgress').value=n;}
       }
       await flush();
-      if(library){similarOnly=true;limit=60;draw();}
+      if(library){similarOnly=true;limit=60;draw();$('bestLocal').disabled=!groups;}
       const note=(stopped?'已停止 · ':'')+(compare?'发现 '+groups+' 组相似图片，请人工核对':'已处理 '+success+' 项 · '+part+' 个 ZIP')+
         (errors?' · 失败 '+errors+' 项，最近原因 '+reason:'');
       if(library)toast(note);else out.textContent=note;

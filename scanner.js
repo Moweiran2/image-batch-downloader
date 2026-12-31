@@ -11,6 +11,8 @@ export async function scanPage(opts) {
     opts || {}
   );
 
+  // 跨标签扫描在注入和实际开始之间也可能发生跳转。读取 DOM 或触发任何站点适配前先检查。
+  if(o.tabGuard!==undefined&&o.tabGuard!==location.href)return null;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const items = [];
   const index = new Map();
@@ -273,6 +275,7 @@ export async function scanPage(opts) {
     if (meta.authorName) item.authorName=meta.authorName;
     if (meta.publishedAt) item.publishedAt=meta.publishedAt;
     if (meta.motionVideo) item.motionVideo=true;
+    if (xPage&&meta.secondary)item.secondary=true;
     if (xPage) {item.postId=meta.postId||'';item.mediaIndex=meta.mediaIndex||0;}
     index.set(url,item);
     items.push(item);
@@ -295,8 +298,14 @@ export async function scanPage(opts) {
   }
   function postStamp(post,el) {
     if(!post?.postId)return post||{};
-    const time=el.closest('article,[data-testid="tweet"]')?.querySelector('a[href*="/status/"] time[datetime]');
+    const article=el.closest('article,[data-testid="tweet"]');
+    const time=article?.querySelector('a[href*="/status/"] time[datetime]');
     const permalink=status(usable(time?.closest('a')?.href));
+    // 只提取布尔标记，不把上下文、回复对象或帖子正文送出网页。
+    const context=article?.querySelector('[data-testid="socialContext"]')?.textContent?.slice(0,180)||'';
+    post.secondary=!!((permalink&&permalink.postId!==post.postId)||
+      el.closest('[data-testid="quoteTweet"]')||article?.querySelector('[data-testid="replyingTo"]')||
+      /\b(?:repost(?:ed)?|retweet(?:ed)?)\b|转发|轉發|リポスト/i.test(context));
     if(permalink?.postId===post.postId){
       if(!post.authorName)post.authorName=permalink.authorName;
       const publishedAt=Date.parse(time.getAttribute('datetime'));
@@ -337,7 +346,7 @@ export async function scanPage(opts) {
     if (thumb) {xPosts.delete(prefix); knownPosters.add(prefix);}
     if (xPosts.size>=limit && !xPosts.has(key)) {limited=true; return;}
     const prev=xPosts.get(key);
-    if (!prev || kind==='animation') xPosts.set(key,{id,thumb,kind,index:i,authorName:post.authorName,publishedAt:post.publishedAt});
+    if (!prev || kind==='animation') xPosts.set(key,{id,thumb,kind,index:i,authorName:post.authorName,publishedAt:post.publishedAt,secondary:!!post.secondary});
   }
   const isGifVideo=(el,url,thumb) => /\/tweet_video(?:_thumb)?\//.test(url+' '+thumb)
     || !!el.closest('[data-type="gif" i],[data-media-type="animated_gif" i],[data-testid="gifPlayer" i]')
@@ -633,12 +642,18 @@ export async function scanPage(opts) {
     const viewport=Math.max(window.innerHeight||0,320);
     const total=Math.max(document.documentElement?.scrollHeight||0,document.body?.scrollHeight||0);
     const step=Math.max(280,Math.round(viewport*.85));
-    const targets=xPage ? 'img,video,'+playerSelector : 'img,video,a[href]';
+    const targets=xPage?'img,video,'+playerSelector+' ,[style*="pbs.twimg.com"]':
+      'img,video,a[href],input[type="image"]'+(o.includeBackgrounds?', [style*="background"],[class*="cover" i],[class*="poster" i],[class*="thumb" i]':'');
+    // 保留完整扫描的背景预算。滚动阶段只检测可见的封面、内联背景和常见缩略图容器。
+    bgDeadline=Date.now()+3000;
     const collect=()=>{
+      bgDeadline=Date.now()+180;
       for (const node of document.querySelectorAll(targets)) {
         if (items.length>=limit || xPosts.size>=limit) {limited=true; break;}
         const box=node.getBoundingClientRect();
-        if (box.bottom>=0 && box.top<viewport) handleElement(node);
+        if(box.bottom>=0&&box.top<viewport){
+          try{handleElement(node);}catch{/* 跳过已卸载的节点。 */}
+        }
       }
     };
     try {
@@ -648,6 +663,7 @@ export async function scanPage(opts) {
         if (items.length>=limit || xPosts.size>=limit) {limited=true;break;}
         window.scrollTo(0,y);
         await sleep(Math.max(60,o.scrollDelay));
+        if(biliPage&&snapshot===location.href)await waitForCovers();
         if(snapshot!==location.href)break;
         collect();
       }
@@ -669,9 +685,17 @@ export async function scanPage(opts) {
       items:[],total:0,limited:false,
     };
   }
+  bgBudget=6000;
   bgDeadline=Date.now()+3000;
   walk(document,0);
 
+  if(o.tabGuard!==undefined){
+    if(snapshot!==location.href||o.tabGuard!==snapshot)return null;
+    // 多标签入口只需媒体清单，不返回网页标题、基础地址、替代链接或标记文本。
+    return {frame:'top',page:{url:snapshot},limited,items:items.slice(0,limit).map(
+      ({url,width,height,kind,motionVideo,stream})=>({url,width,height,kind,motionVideo,stream})
+    )};
+  }
   const resultPage = {
     url: String(location.href),
     title: xPage ? 'X' : String(document.title || ''),

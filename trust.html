@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>隐私与更新 · 媒体下载</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="trust.css">
+<script src="ui.js" defer></script>
+<script type="module" src="trust.js"></script>
+</head>
+<body>
+<main>
+  <header class="row">
+    <img src="icons/icon48.png" width="38" height="38" alt="">
+    <h1>隐私与更新</h1>
+    <span class="chip" id="version"></span>
+    <button id="themeBtn" class="icon-btn" data-icon="moon" aria-label="切换主题"></button>
+  </header>
+  <section class="intro">
+    <h2 data-icon="shield">账号与媒体请求</h2>
+    <p>插件不读取 Cookie 值。查询 Pixiv 作品、收藏或关注列表时，浏览器可将登录状态发给 Pixiv。扩展内预览和保存 Pixiv 静态原图、动图帧包以及 X 媒体不附带 Cookie。</p>
+    <p>使用新标签页打开网站时，浏览器可能使用已有登录状态。无痕下载只减少本机留存，网站仍可看到网络地址和访问请求。</p>
+  </section>
+  <section>
+    <div class="row">
+      <h2 class="grow">本机记录</h2>
+      <button class="line" id="refresh" data-icon="refresh">刷新统计</button>
+    </div>
+    <dl>
+      <div><dt>下载历史</dt><dd id="historyCount">—</dd></div>
+      <div><dt>恢复记录</dt><dd id="recoveryCount">—</dd></div>
+      <div><dt>视频缓存</dt><dd id="cache">—</dd></div>
+      <div><dt>续传片段</dt><dd id="partial">—</dd></div>
+      <div><dt>工作台断点</dt><dd id="checkpoint">—</dd></div>
+      <div><dt>画师提醒数据</dt><dd id="watches">—</dd></div>
+    </dl>
+    <p id="stats" role="status">仅查看数量和占用空间。</p>
+    <div class="row links">
+      <a href="options.html#privacy">管理记录与无痕下载</a>
+      <a href="center.html#settings">管理站点与缓存</a>
+    </div>
+  </section>
+  <section>
+    <div class="row">
+      <h2 class="grow">访问权限</h2>
+      <span class="chip" id="optional">正在读取…</span>
+    </div>
+    <details>
+      <summary>默认权限与用途</summary>
+      <ul id="permissions"></ul>
+      <p id="requiredHosts"></p>
+    </details>
+    <details id="sites">
+      <summary>已授权的可选站点</summary>
+      <p>插件可按需申请 HTTPS 网站及本机测试网站。普通网站授权不会自动允许携带登录状态。可在隐私设置中逐项撤销。</p>
+      <ul id="granted"></ul>
+    </details>
+    <a href="options.html#privacy">检查授权与临时登录例外</a>
+  </section>
+  <section>
+    <h2>检查公开版本</h2>
+    <p>点击检查时仅向 api.github.com 查询本项目最新正式版，不发送 Cookie、下载记录或本地文件。GitHub 会看到请求和网络地址。仅供比对，不会自动安装。</p>
+    <div class="row actions">
+      <button class="primary" id="check">手动检查更新</button>
+      <button class="line" id="release" data-icon="external" title="在新标签页访问 GitHub，可能使用浏览器登录状态">打开 GitHub 发布页</button>
+    </div>
+    <p id="update" role="status"></p>
+    <details>
+      <summary>手动升级与迁移</summary>
+      <p>等待现有任务完成，先在高级设置导出通用偏好，再把核验过的新版解压到单独目录。停用旧版，加载新版并核对版本号。导入偏好后，重新检查保存位置、隐私选项和站点授权。</p>
+      <p>不同路径可能产生新的扩展 ID。历史记录、目录授权与任务断点不会随通用偏好迁移，请先保留旧版和文件。</p>
+    </details>
+  </section>
+  <section>
+    <h2>核验安装包</h2>
+    <p>选择本机 ZIP，在此页计算 SHA-256，不解压、不上传。与可信发布渠道提供的校验值一致，表示两份文件的字节相符。</p>
+    <div class="row actions">
+      <input id="file" type="file" accept=".zip,application/zip" hidden>
+      <button id="pick" class="line" data-icon="folder">选择 ZIP</button>
+      <span id="filename" class="grow">最大 64 MiB</span>
+      <button id="reset" hidden>清除</button>
+    </div>
+    <output id="digest" hidden></output>
+    <label for="expected">预期 SHA-256</label>
+    <div class="row">
+      <input id="expected" class="grow" maxlength="80" spellcheck="false" autocomplete="off" placeholder="粘贴 64 位十六进制校验值">
+      <button id="useRelease" hidden class="line"></button>
+    </div>
+    <p id="match" role="status"></p>
+  </section>
+</main>
+</body>
+</html>

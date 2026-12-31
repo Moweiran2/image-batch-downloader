@@ -78,7 +78,11 @@ async function isPresent(entry){
   const parts=entry.path.split('/'),last=parts.pop();
   for(const p of parts)dir=await dir.getDirectoryHandle(p);
   const f=await (await dir.getFileHandle(last)).getFile();
-  return f.size>0&&(!entry.bytes||entry.bytes===f.size);
+  if(!f.size||entry.bytes&&entry.bytes!==f.size)return false;
+  if(!entry.content)return true;
+  if(f.size>64*1024*1024)return false;
+  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer()));
+  return Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('')===entry.content;
 }
 export async function known(key,verify=false){
   const value=await access(['history'],false,h=>{const check=h.get(key);return ()=>check.result;});
@@ -96,7 +100,10 @@ function receipt(j){
     r.height=j.actualHeight||j.height||0;
   }
   if(j.scope==='smart'){
-    if(j.directory){r.root=j.rootId;r.path=j.filename;}
+    if(j.directory){
+      r.root=j.rootId;r.path=j.filename;
+      if(/^[0-9a-f]{64}$/.test(j.content||''))r.content=j.content;
+    }
     else r.dl=j.downloadId;
   }
   return r;
@@ -112,6 +119,19 @@ export async function historyList(){
       c.continue();
     };
     return ()=>rows.sort((a,b)=>b.at-a.at);
+  });
+}
+export async function expireHistory(days){
+  if(![1,7,30,90].includes(days))return;
+  const cutoff=Date.now()-days*86400000;
+  // 只删除过期的去重记录，不触及实际文件、恢复任务和订阅。
+  await access(['history'],true,h=>{
+    const r=h.openCursor();
+    r.onsuccess=()=>{
+      const c=r.result;if(!c)return;
+      if(Number(c.value?.at??c.value)<cutoff)c.delete();
+      c.continue();
+    };
   });
 }
 export async function removeHistory(keys){
@@ -193,6 +213,7 @@ function pack(job){
     row.downloadId=job.downloadId;
     row.historyKey=job.historyKey;
     row.rootId=job.rootId;row.bytes=job.bytes;
+    if(/^[0-9a-f]{64}$/.test(job.content||''))row.content=job.content;
     // 恢复记录不存实际使用的地址。回执暂不可读时再次写入，沿用已确认的回退标记。
     row.fellBack=!!(job.fellBack||(job.used&&job.used!==job.url));
     row.actualWidth=job.actualWidth;

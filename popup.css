@@ -803,3 +803,10 @@ html.side,.side body{height:100%;width:100%;min-width:0}
   #toolbox .tool-line button::before{display:none}
   #toolbox .tool-line button,#toolbox label,#toolbox input,#toolbox select{font-size:12px}
 }
+
+#qualitySheet{box-sizing:border-box;width:min(380px,calc(100vw - 28px));max-height:88vh;padding:19px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:21px;box-shadow:0 28px 85px #00182344}
+#qualitySheet::backdrop{background:#071a2670;backdrop-filter:blur(5px)}
+#qualitySheet :is(header,footer),#planGroups>div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#qualitySheet strong{font-size:17px}#qualitySheet p{color:var(--muted);font-size:13px;line-height:1.6;margin:13px 0}
+#qualitySheet button{padding:9px 12px}#planGroups{background:var(--soft);border-radius:14px;padding:4px 12px}#planGroups>div{padding:8px 0}
+#mixedAuthor{height:auto;font-size:12px;white-space:normal}

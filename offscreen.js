@@ -208,7 +208,7 @@ async function video(msg,controller){
 chrome.runtime.onMessage.addListener((msg,sender,reply) => {
   if (sender.id !== chrome.runtime.id || msg?.target !== 'offscreen') return false;
   if(sender.url!==chrome.runtime.getURL('background.js') || sender.tab)return false;
-  if(msg.type==='purge-transfer'||msg.type==='transfer-stats'){
+  if(msg.type==='purge-transfer'||msg.type==='transfer-stats'||msg.type==='transfer-pause'||msg.type==='transfer-cancel'){
     manageTransfers(msg).then(reply,()=>reply({ok:false,error:'无法读取或清理视频临时文件'}));
     return true;
   }

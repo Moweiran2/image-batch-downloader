@@ -1,6 +1,8 @@
 import {imagePolicy,matchesSite} from './network.js';
 import {invalid} from './media-format.js';
 import {mergeStream, streamType} from './streams.js';
+import {available,flow,preferences} from './video-controls.js';
+import {openPieces,sweepPieces} from './transfer-parts.js';
 
 const MiB=1024*1024;
 const CACHE_LIMIT=64*MiB, CACHE_TTL=5*60*1000;
@@ -48,6 +50,7 @@ async function sweep(remove=()=>false){
   let dir;
   try{dir=await folder();}
   catch(e){if(e.name==='NotFoundError')return stats;throw e;}
+  await sweepPieces(dir,remove,busy,stats);
   const parts=[],retain=new Set(),obsolete=[];
   for await(const name of dir.keys()){
     if(name.endsWith('.part')&&ID.test(name.slice(0,-5)))parts.push(name);
@@ -95,6 +98,31 @@ function cacheSize(){
 setInterval(trim,15000);
 setInterval(()=>serialized(()=>sweep()).catch(()=>{}),15*60000);
 export async function manageTransfers(msg){
+  if(msg.type==='transfer-pause'){
+    if(typeof msg.paused!=='boolean')return {ok:false};
+    let count=0;
+    for(const group of groups){
+      if(![...group.listeners].some(item=>item.id))continue;
+      group.control.pause(msg.paused);count++;
+    }
+    return {ok:true,count};
+  }
+  if(msg.type==='transfer-cancel'){
+    if(msg.id&&typeof msg.id==='string')for(const group of groups){
+      const listener=[...group.listeners].find(item=>item.id===msg.id);
+      if(!listener)continue;
+      group.listeners.delete(listener);
+      if(!group.listeners.size){
+        group.revoked=true;
+        group.controller.abort();
+      }else if(![...group.listeners].some(item=>item.id))group.control.pause(false);
+      listener.end({ok:false,cancelled:true,retryable:false,error:'视频任务已取消'});
+      if(group.revoked&&group.resumeId)await serialized(()=>sweep(id=>id===group.resumeId));
+      return {ok:true,cancelled:true};
+    }
+    return {ok:true,cancelled:false};
+  }
+  if(!['purge-transfer','transfer-stats'].includes(msg.type))return {ok:false};
   trim();
   const stats=msg.type==='transfer-stats';
   const ids=Array.isArray(msg.ids)?new Set(msg.ids):null;
@@ -103,15 +131,21 @@ export async function manageTransfers(msg){
   const affected=item=>sites&&(matchesSite(sites,item.url)||matchesSite(sites,item.source));
   const full=!stats&&!ids&&!keep&&!sites;
   const remove=id=>!stats&&(ids?ids.has(id):keep?!keep.has(id):full);
+  const discardPieces=[];
   if(full||sites)for(const entry of cache.values()){
     if(full||affected(entry))discard(entry);
   }
   for(const group of groups){
+    // 服务线程重启时此前的下载调用者已经失效，保留仍属于存活任务的断点。
+    if(keep&&[...group.listeners].some(item=>item.id))group.controller.abort();
     if(full||affected(group.msg)||group.resumeId&&remove(group.resumeId)){
       group.revoked=true;
+      if(group.pieces)discardPieces.push(group.pieces);
       if(msg.abort)group.controller.abort();
     }
   }
+  // 即使传输仍处于暂停中，也立即清除原始分片，避免只删索引而留下临时副本。
+  await Promise.all(discardPieces.map(parts=>parts.finish(false)));
   const counts=await serialized(()=>sweep(remove));
   return {ok:true,...counts,cacheBytes:cacheSize()};
 }
@@ -165,11 +199,14 @@ async function validator(response){
   const etag=response.headers.get('etag');
   return !response.headers.has('content-encoding')&&/^"[^"\r\n]{1,512}"$/.test(etag)?fingerprint(etag):'';
 }
-function canReuse(msg,policy){
-  if(msg.privateMode!==false||policy.credentials!=='omit'||msg.authorized)return false;
-  const u=new URL(msg.url);
+function safeVideo(url){
+  const u=new URL(url);
   if(u.hash||u.search&&!(u.origin==='https://video.twimg.com'&&/^\?tag=\d{1,5}$/.test(u.search)))return false;
-  try{return !/(?:token|auth|secret|passw|session|signature|cookie|bearer)/i.test(decodeURIComponent(u.pathname));}
+  try{
+    let path=u.pathname;
+    for(let i=0;i<3;i++)path=decodeURIComponent(path);
+    return !/%[a-f0-9]{2}|token|auth|secret|passw|session|signature|cookie|bearer|api[_-]?key|ticket|jwt|eyJ[\w-]{10,}\.[\w.-]+/i.test(path);
+  }
   catch{return false;}
 }
 function report(group,bytes,total){
@@ -208,13 +245,20 @@ async function directResponse({msg,controller,credentials},row){
 async function download(group){
   const {msg,controller,limit,resumeId}=group;
   const {signal}=controller;
-  let stage,dir,row,worker,complete=false,keep=false;
-  let deadline=performance.now()+60000;
+  let stage,dir,row,worker,parts,complete=false,keep=false;
+  const {control,prefs}=group;
+  let last=performance.now(),deadline=last+60000,activeMs=0;
   const tick=()=>{deadline=performance.now()+60000;signal.throwIfAborted();};
-  const timer=setInterval(()=>{if(performance.now()>deadline){group.timedOut=true;controller.abort();}},3000);
-  const cap=setTimeout(()=>{group.timedOut=true;controller.abort();},2*3600000);
+  const timer=setInterval(()=>{
+    const now=performance.now();
+    if(control.paused||control.throttled)deadline=now+60000;
+    else activeMs+=now-last;
+    last=now;
+    if(now>deadline||activeMs>2*3600000){group.timedOut=true;controller.abort();}
+  },3000);
   let identity;
   try{
+    await control.gate();
     if(resumeId&&!group.revoked){
       identity=await fingerprint(JSON.stringify([msg.source,msg.url]));
       await serialized(async()=>{
@@ -225,6 +269,7 @@ async function download(group){
         busy.add(resumeId+'.json');
       });
     }
+    await control.gate();
     const {response,total,offset}=await directResponse(group,row);
     tick();
     const mime=response.headers.get('content-type')||'';
@@ -239,6 +284,9 @@ async function download(group){
     if(!format&&total>maximum)throw tooLarge();
     const tag=!format&&resumeId&&ttl&&total&&await validator(response);
     if(disk){
+      if(!format&&total>offset&&total-offset>await available()){
+        throw Object.assign(new Error('浏览器存储配额不足，请先清理本机空间'),{retryable:false,quota:true});
+      }
       await serialized(async()=>{
         dir??=await folder(true);
         const file=offset?row.file:crypto.randomUUID();
@@ -254,12 +302,18 @@ async function download(group){
         }
       });
     }
+    if(format&&resumeId&&disk&&!group.revoked){
+      parts=await openPieces({dir,group,identity,busy,serialized,cacheTTL,validator,requestAllowed,safe:safeVideo,tick});
+      group.pieces=parts;
+      if(group.revoked)await parts.finish(false);
+    }
     worker=openWorker();
     await worker.call('open',{file:stage?.handle,offset,limit:maximum});
     tick();
     group.last=performance.now();group.baseline=offset;
     let bytes=offset;
     async function append(chunk){
+      await control.gate();
       tick();
       bytes+=chunk.length;
       if(bytes>maximum)throw tooLarge();
@@ -268,29 +322,35 @@ async function download(group){
       report(group,bytes,format?0:total);
     }
     if(format){
-      await mergeStream({url:msg.url,format,response,append,limit:maximum,signal,tick,requestAllowed});
+      await mergeStream({url:msg.url,format,response,append,limit:maximum,signal,tick,requestAllowed,
+        prefs,parts,gate:control.gate});
     }else{
       const reader=response.body.getReader();
       for(;;){
+        await control.gate();
         const {done,value}=await reader.read();
         if(done)break;
+        tick();
+        await control.gate(value.length);
         await append(value);
       }
       if(total&&total!==bytes)throw new Error('视频传输中断，实际长度不足');
     }
     tick();
+    await control.gate();
     const result=await worker.call('finish',{motionVideo:!!msg.media.motionVideo});
     tick();
     if(result.bytes!==bytes||format&&result.ext!=='mp4')throw error('视频完整性校验失败');
     complete=true;
     return {stage,refs:0,key:group.key,ttl:format?0:ttl,
-      value:{...result,ok:true,width:0,height:0,resumedBytes:offset,stream:format||''}};
+      value:{...result,ok:true,width:0,height:0,resumedBytes:offset+(parts?.resumed||0),stream:format||''}};
   }catch(e){
-    if(e.retryable===false){keep=false;group.invalid=true;}
+    if(e.retryable===false&&!e.quota){keep=false;group.invalid=true;}
     throw e;
   }finally{
-    clearInterval(timer);clearTimeout(cap);
+    clearInterval(timer);
     controller.abort();
+    if(parts)await parts.finish(!complete&&!group.invalid).catch(()=>{});
     if(worker)await worker.close().catch(()=>{});
     if(dir)await serialized(async()=>{
       if(resumeId)busy.delete(resumeId+'.json');
@@ -348,19 +408,23 @@ export async function fetchVideo(msg,signal){
     return {ok:false,error:'视频与本次选择不符，未保存',retryable:false};
   const stream=streamType(url,media.stream);
   const policy=imagePolicy(url,source,stream?'':msg.authorized);
-  const share=canReuse(msg,policy);
+  const prefs=preferences(media);
   const disk=msg.privateMode===false&&policy.credentials==='omit'&&!msg.authorized;
+  const share=disk&&safeVideo(url);
   const limit=Math.max(32,Math.min(2048,Math.floor(+media.maxVideoMiB||256)))*MiB;
-  const key=share?JSON.stringify([source,url,kind,stream,limit]):crypto.randomUUID();
+  const key=share?JSON.stringify([source,url,kind,stream,limit,prefs.height,prefs.language]):crypto.randomUUID();
   trim();
   if(cache.has(key))return borrow(cache.get(key),true);
-  const resumeId=share&&!stream&&ID.test(media.resumeId)&&media.expires>Date.now()?media.resumeId:'';
+  const resumeId=share&&ID.test(media.resumeId)&&media.expires>Date.now()?media.resumeId:'';
   // 已经在传输的预览没有持久断点。需要续传的下载只能跟随属于同一任务的传输。
   let group=[...groups].find(item=>item.key===key&&!item.revoked&&!item.controller.signal.aborted&&
-    (!resumeId||item.resumeId===resumeId));
+    (!resumeId||item.resumeId===resumeId)&&item.prefs.rate===prefs.rate&&
+    (!!media.transfer===!!item.msg.media.transfer));
   if(!group){
-    group={msg,credentials:policy.credentials,disk,share,key,limit,resumeId,
-      controller:new AbortController(),listeners:new Set()};
+    const controller=new AbortController();
+    const control=flow(controller.signal,prefs.rate,!!(media.transfer&&media.transferPaused));
+    group={msg,credentials:policy.credentials,disk,share,key,limit,resumeId,prefs,
+      controller,control,listeners:new Set()};
     groups.add(group);
     queued=queued.then(()=>run(group),()=>run(group));
   }

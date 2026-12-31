@@ -98,9 +98,10 @@
           <div class="pager-actions">
             <button type="button" data-icon="plus" id="pageMore" title="补齐当前列表并追加下一页，保留选择">追加下一页</button>
             <button type="button" data-icon="play" id="pageAuto" title="在独立图库中连续加载，随时可以停止">自动翻页</button>
-            <button type="button" data-icon="user" id="authorAll" hidden title="一次提交这位画师的全部可访问静态插画和漫画，包含未勾选及其他页的作品">下载画师全部</button>
+            <button type="button" data-icon="user" id="authorAll" hidden title="一次提交这位画师的全部可访问静态插画和漫画，包含未勾选及其他页的作品">下载全部静态图</button>
           </div>
-          <span id="pagerText" role="status"></span>
+          <button id="mixedAuthor" class="mini" hidden>画师归档 · 含动图和小说 ↗</button>
+<span id="pagerText" role="status"></span>
         </section>
         <div id="siteGrant" hidden>
           <label for="siteOptions">媒体来源</label>
@@ -254,6 +255,7 @@
       <p id="verifyHint">比较当前列表前 60 张有多个来源的图片。每张最多读取 3 个文件，以实际像素较大者为首选。</p>
     </section>
     <section id="postTools" hidden aria-label="X 帖子">
+    <button id="selectUnsaved" class="line" data-icon="check" title="按本机已确认保存的全局历史筛选，不访问账号资料">勾选未下载媒体</button>
       <div class="tool-line"><label><input id="groupPosts" type="checkbox">按帖子分组</label>
         <button id="postOverlay" class="line" data-icon="download" aria-pressed="false">开启网页悬浮下载</button></div>
       <p>在作者的媒体页连续采集，或按账号和当地日期筛选已采集的帖子。网页悬浮按钮下载本帖已识别的全部类型。</p>
@@ -269,7 +271,11 @@
       <p>将勾选的媒体发送到本地工具，打包、转换格式或检查相似项。</p>
     </section>
     <nav class="tool-links" aria-label="更多工具">
-      <button id="sideOpen" data-icon="panel">在侧栏打开</button>
+      <button id="qualityPlan" data-icon="shield">下载前核对</button>
+<button id="multiTabs" data-icon="layers">多标签采集</button>
+<button id="biliDesk" data-icon="play">B 站工作台</button>
+<button id="trustDesk" data-icon="shield">隐私与更新</button>
+<button id="sideOpen" data-icon="panel">在侧栏打开</button>
       <button id="pixivPro" data-icon="gallery">Pixiv 专区</button>
       <button data-center="tasks" data-icon="tasks">任务中心</button>
       <button data-center="library" data-icon="folder">素材库</button>
@@ -318,5 +324,11 @@
 </div>
 <script type="module" src="ui.js"></script>
 <script type="module" src="popup.js"></script>
+<dialog id="qualitySheet" aria-labelledby="qualityTitle">
+ <header><strong id="qualityTitle">下载前核对</strong><button id="planClose" aria-label="关闭" data-icon="close"></button></header>
+ <p id="planStatus"></p><div id="planGroups"></div>
+ <p>原图地址和高清候选仅表示来源。实测像素不证明文件未经压缩。严格下载只尝试首选文件，失败时不降级。</p>
+ <footer><button id="useStrict">严格下载</button><button id="planDownload" class="line">按当前画质下载</button></footer>
+</dialog>
 </body>
 </html>

@@ -1,13 +1,50 @@
 import {loadLocation} from './directory.js';
 import {xPage} from './network.js';
-import {copyable,measureCandidates,enablePostButton,dayOf} from './gallery-plus.js';
+import {copyable,measureCandidates,enablePostButton,dayOf,imageQueue,capturePlan,finishCapture} from './gallery-plus.js';
 
 const el=id=>document.getElementById(id);
 export function setupTools({state,manager,side,toast,rescan,refresh,download,openManager,persistPicks}){
   const box=el('toolbox');
   const close=()=>box.close();
   const selected=()=>state.raw.filter(i=>state.selected.has(i.url));
-  let port=null;
+  let port=null,priorPage,priorItems=[],hasDelta=false;
+  function node(tag,id,label,cls){
+    const n=document.createElement(tag);
+    if(id)n.id=id;
+    if(label)n.textContent=label;
+    if(cls)n.className=cls;
+    return n;
+  }
+  function check(id,label){
+    const wrap=node('label');
+    const input=node('input',id);
+    input.type='checkbox';
+    wrap.append(input,label);
+    return wrap;
+  }
+  const resume=node('button','resumeCapture','继续上次采集','line');
+  const retryMissing=node('button','retryMissing','补扫未识别帖子','line');
+  const feedButtons=node('div','feedButtons','','tool-line');
+  feedButtons.append(resume,retryMissing);
+  el('collectHint').before(feedButtons);
+  const compare=node('div','compareButtons','','tool-line');
+  const retryQuality=node('button','retryQuality','重试未确认','line');
+  el('verifyQuality').before(compare);
+  compare.append(el('verifyQuality'),retryQuality);
+  const selectedOnly=check('measureSelected','仅核验当前列表中已勾选的图片');
+  el('verifyHint').before(selectedOnly);
+  const sources=node('div','postExtras','','tool-line');
+  sources.append(check('newPosts','仅本次新增'),check('originalPosts','隐藏已识别的转发、引用及回复'));
+  const authors=node('datalist','postAuthors');
+  el('byAuthor').setAttribute('list','postAuthors');
+  el('byAuthor').before(sources,authors);
+  function finalizeFeed(page,items,{append,sameSource,changedQuality}){
+    hasDelta=!!(append&&sameSource&&!changedQuality&&xPage(page.url));
+    finishCapture(page,items,priorPage,priorItems,append&&sameSource&&!changedQuality);
+    priorPage=page;
+    priorItems=items;
+    if(!hasDelta&&state.posts?.fresh)setPosts({...state.posts,fresh:false});
+  }
   function active(on){
     el('postOverlay').textContent=on?'关闭网页悬浮下载':'开启网页悬浮下载';
     el('postOverlay').setAttribute('aria-pressed',String(on));
@@ -24,21 +61,25 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
   }
   window.addEventListener('pagehide',cleanup);
   const postValues=()=>({
+    fresh:el('newPosts').checked,originals:el('originalPosts').checked,
     author:el('byAuthor').value.trim().replace(/^@/,''),
     since:el('since').value,until:el('until').value,group:el('groupPosts').checked
   });
-  function setPosts({author='',since='',until='',group=false}={}){
+  function setPosts({author='',since='',until='',group=false,fresh=false,originals=false}={}){
+    el('newPosts').checked=fresh;
+    el('originalPosts').checked=originals;
     el('byAuthor').value=author;
     el('since').value=since;
     el('until').value=until;
     el('groupPosts').checked=!!group;
     state.posts=postValues();
-    const parts=[author?'@'+author:'',since&&'从 '+since,until&&'至 '+until,group?'按帖分组':''].filter(Boolean);
+    const parts=[author?'@'+author:'',since&&'从 '+since,until&&'至 '+until,group?'按帖分组':'',fresh?'本次新增':'',originals?'隐藏转发等':''].filter(Boolean);
     el('filterNote').hidden=!parts.length;
     el('filterLabel').textContent=parts.join(' · ');
   }
   function clear(){
     cleanup();
+    priorItems=[];priorPage=null;hasDelta=false;state.capturePlan=null;
     setPosts();
     el('ignoreHistory').checked=false;
     updateBypass();
@@ -68,10 +109,23 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
     refresh();
   };
   for(const id of ['until','since'])el(id).oninput=()=>el('until').setCustomValidity('');
-  function verifyQueue(){
+  function verifyQueue(retry=false){
     if(xPage(state.page?.url)||el('quality').value!=='hd')return [];
-    return state.view.filter(i=>i.kind==='image'&&!i.original&&!i.workId&&i.alternatives?.length&&!i.verified).slice(0,60);
+    return imageQueue(state.view,state.selected,{retry,only:el('measureSelected').checked});
   }
+  function updateVerify(){
+    const fresh=verifyQueue().length,failed=verifyQueue(true).length;
+    const busy=state.busy||!!state.measuring||!!state.collector;
+    el('verifyQuality').disabled=busy||!fresh;
+    el('verifyQuality').textContent='实测高清候选'+(fresh?' · '+fresh:'');
+    retryQuality.hidden=!failed;
+    retryQuality.disabled=busy||!failed;
+    retryQuality.textContent='重试未确认 · '+failed;
+    el('verifyHint').textContent=el('quality').value==='hd'?
+      '优先核验已选项，自动继续下一批。每张最多读取 3 个同源文件，已失败的图片仅在重试时核验。':
+      '切换至「优先高清」后，可比较同源候选的实际像素。';
+  }
+  el('measureSelected').onchange=updateVerify;
   function show(){
     const onX=xPage(state.page?.url)&&!state.page?.problem;
     const busy=state.busy||!!state.measuring||!!state.collector;
@@ -79,12 +133,30 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
     el('continuous').disabled=el('appendScan').disabled=busy;
     el('postTools').hidden=!onX;
     el('postOverlay').disabled=busy;
-    el('verifyQuality').hidden=el('verifyHint').hidden=onX;
-    el('verifyQuality').disabled=busy||!verifyQueue().length;
+    compare.hidden=selectedOnly.hidden=el('verifyHint').hidden=onX;
+    updateVerify();
+    const again=capturePlan(state.page,true);
+    retryMissing.hidden=!again;
+    retryMissing.disabled=resume.disabled=busy;
+    if(again)retryMissing.textContent='补扫未识别帖子 · '+again.points.length+' 屏';
+    resume.hidden=!capturePlan(state.page);
+    feedButtons.hidden=resume.hidden&&retryMissing.hidden;
+    el('newPosts').disabled=!hasDelta;
+    el('newPosts').parentElement.title='完成追加扫描或连续采集后，筛选相对于本图库上一次结果新增的媒体';
+    authors.replaceChildren();
+    if(onX){
+      for(const name of [...new Set(state.raw.map(i=>i.authorName).filter(n=>/^\w{1,15}$/.test(n)))].sort().slice(0,500)){
+        const option=node('option');
+        option.value='@'+name;
+        authors.append(option);
+      }
+    }
     el('sendTools').disabled=busy||!state.selected.size||!!state.page?.workList;
     el('sendTools').textContent='处理已选'+(state.selected.size?' · '+state.selected.size:'');
     el('sideOpen').hidden=side||manager||!chrome.sidePanel?.open;
     el('collectHint').textContent='从当前位置向下采集，最多保留 '+state.settings.maxItems+' 项。'+(manager||side?'可随时停止。':'连续采集将在独立图库中运行。');
+    if(!feedButtons.hidden)el('collectHint').textContent+=' 续采按原页滚动位置定位，仅本次图库有效。页面内容变化时位置可能偏移。';
+    if(onX&&state.page.xUnresolved)el('collectHint').textContent+=' 仍有 '+state.page.xUnresolved+' 帖含未识别的视频或动图。';
     setPosts(state.posts);
     box.showModal();
   }
@@ -101,6 +173,17 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
     if(!manager&&!side)return openManager(false,{steps});
     return rescan(false,{append:true,steps});
   };
+  async function repeatCapture(retry){
+    if(state.busy||state.measuring||state.collector)return;
+    const plan=capturePlan(state.page,retry);
+    if(!plan)return;
+    close();
+    state.capturePlan=plan;
+    try{await rescan(false,{append:true,steps:Number(el('scanLimit').value)});}
+    finally{state.capturePlan=null;}
+  }
+  resume.onclick=()=>repeatCapture(false);
+  retryMissing.onclick=()=>repeatCapture(true);
   el('runStop').onclick=()=>{
     state.collector?.abort();
     state.measuring?.abort();
@@ -110,15 +193,18 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
     el('runLabel').textContent=label;
     el('runBar').hidden=!label;
   }
-  el('verifyQuality').onclick=async()=>{
-    close();
-    const queue=verifyQueue();
+  el('verifyQuality').onclick=()=>verify(false);
+  retryQuality.onclick=()=>verify(true);
+  async function verify(retry){
+    const queue=verifyQueue(retry);
     if(!queue.length||state.busy||state.measuring)return;
+    if(queue.length>60&&!confirm('将依次核验 '+queue.length+' 张图片，可能消耗较多流量。可随时停止，是否继续？'))return;
+    close();
     const op=state.measuring=new AbortController();
     runLabel('准备核对 '+queue.length+' 张');
     el('quality').disabled=true;
     try{
-      const {changes,blocked}=await measureCandidates(queue,state.page.url,op.signal,runLabel);
+      const {changes,skipped,blocked}=await measureCandidates(queue,state.page.url,op.signal,runLabel);
       if(state.measuring!==op)return;
       let upgraded=0;
       for(const item of queue){
@@ -132,7 +218,7 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
       }
       state.raw=[...new Map(state.raw.map(i=>[i.url,i])).values()];
       refresh();
-      toast((blocked?'来源限流，已暂停。':op.signal.aborted?'已停止。':'')+'已比对 '+changes.size+' 张，升级 '+upgraded+' 张。未能核对的保留原选择。','ok',5000);
+      toast((blocked?'来源限流，已暂停。':op.signal.aborted?'已停止。':'')+'已比对 '+changes.size+' 张，升级 '+upgraded+' 张，未确认 '+skipped+' 张。'+(skipped?'可在工具中重试。':''),'ok',5000);
     }catch{toast('本次未完成核对，已保留原选择。','error');}
     finally{
       if(state.measuring===op){
@@ -141,7 +227,7 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
         runLabel('');
       }
     }
-  };
+  }
   function go(path){
     close();
     return chrome.tabs.create({url:chrome.runtime.getURL(path)});
@@ -231,5 +317,5 @@ export function setupTools({state,manager,side,toast,rescan,refresh,download,ope
     row.append(label,pick,save);
     return row;
   }
-  return {clear,setPosts,runLabel,overlay,heading,resetBypass};
+  return {clear,setPosts,runLabel,overlay,heading,resetBypass,finalizeFeed};
 }

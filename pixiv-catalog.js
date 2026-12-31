@@ -1,5 +1,5 @@
 // 收藏、关注及作品资料只从 Pixiv 站内读取。所有用户输入先转为编号、枚举或 URL 参数。
-import {authorIds,authorSize,idOk,pause,searchPage} from './pixiv-list.js';
+import {authorSize,idOk,pause,searchPage} from './pixiv-list.js';
 export const site='https://www.pixiv.net';
 export const kinds={illust:'插画',manga:'漫画',ugoira:'动图',novel:'小说',unknown:'未分类'};
 export const names={users:'画师',search:'搜索',bookmarks:'收藏夹',following:'关注动态',ranking:'排行榜',artworks:'作品编号',novel:'小说编号'};
@@ -46,13 +46,13 @@ export function parseId(text,user=false,novel=false){
   }catch{}
   return '';
 }
-export function source({type,q='',tag='',rest='',mode='',day=''}){
+export function source({type,novels,q='',tag='',rest='',mode='',day=''}){
   if(!Object.hasOwn(names,type))throw Error('请选择来源');
   q=String(q).trim();
   if(type==='users'||type==='bookmarks'){
     const user=parseId(q,true);
     if(!user)throw Error('请输入用户编号或 Pixiv 个人主页链接');
-    return {type,q:user,tag:type==='bookmarks'?clean(tag):'',rest:type==='bookmarks'&&rest==='hide'?'hide':'show'};
+    return {type,q:user,...(type==='users'&&(novels===true||novels==='on')?{novels:true}:{}),tag:type==='bookmarks'?clean(tag):'',rest:type==='bookmarks'&&rest==='hide'?'hide':'show'};
   }
   if(type==='search'){
     if(!q||q==='.'||q==='..'||q.length>120)throw Error('请输入 1 至 120 个字符的搜索词');
@@ -74,11 +74,15 @@ async function get(path,params,signal,anonymous=false){
   try{
     const response=await fetch(url,{credentials:anonymous?'omit':'include',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
       signal:signal?AbortSignal.any([timer,signal]):timer});
-    if(response.status===401)throw Error('需要登录 Pixiv，请先在当前浏览器登录后再读取');
+    if(response.status===401||response.status===403)throw Error('Pixiv 拒绝访问，已暂停。请检查当前登录状态及权限');
     if(response.status===429)throw Error('Pixiv 请求频繁，已暂停。请稍后再继续');
     if(!response.ok)throw Error('Pixiv 返回 HTTP '+response.status+'，请核对编号、日期或访问权限');
     const result=await response.json().catch(()=>null);
-    if(!result||result.error||(!ranking&&!result.body))throw Error('当前内容不可读，请检查登录及访问权限');
+    if(!result||(!result.error&&!ranking&&!result.body))throw Error('Pixiv 未返回有效清单，请稍后再试');
+    // 某些接口以 HTTP 200 返回登录要求。只识别提示，不将站点原文显示或存入断点。
+    if(result.error&&/ログイン|要求登录|请.{0,3}登录|登录.{0,3}(过期|失效)|登入|log[ -]?in|sign[ -]?in|unauthori[sz]ed/i.test(String(result.message||'')))
+      throw Error('Pixiv 登录失效或需要登录，已暂停。请检查登录状态');
+    if(result.error)throw Error('当前内容不可读，请检查登录及访问权限');
     return ranking?result:result.body;
   }catch(e){
     signal?.throwIfAborted();
@@ -109,22 +113,81 @@ export async function motionData(id,signal){
       !Array.isArray(raw.frames)||!raw.frames.length)throw Error('缺少可信的 Ugoira 原始帧包或时间表');
   return {url,frames:raw.frames.map(({file,delay})=>({file,delay}))};
 }
+// 小说、插画可能拥有同一数字编号。清单键不含作者、查询词、链接或凭据。
+export const workKey=row=>(row.kind==='novel'?'n':'')+row.id;
+export const validKey=key=>typeof key==='string'&&/^n?[1-9]\d{0,14}$/.test(key);
+export const stopBatch=e=>/请求频繁|拒绝访问|HTTP (?:401|403|429|5\d\d)|超时|无法连接|未返回有效清单|登录失效/.test(e.message);
+
+// 用作品编号重试漏项，提交给 UI 的错误只使用本机生成的消息。
+export async function readKeys(keys,signal,owner=''){
+  if(!Array.isArray(keys)||keys.length>10||!keys.every(validKey))throw Error('作品编号无效');
+  const items=[],failures=[];
+  let stopped='';
+  for(const [i,key] of keys.entries()){
+    signal?.throwIfAborted();
+    if(i)await pause(480,signal);
+    const novel=key.startsWith('n');
+    try{
+      const {row}=await detail(novel?key.slice(1):key,novel,signal);
+      signal?.throwIfAborted();
+      if(owner&&row.owner!==owner)throw Error('作者不匹配');
+      items.push(row);
+    }catch(e){
+      signal?.throwIfAborted();
+      if(stopBatch(e)){
+        stopped=e.message;failures.push(...keys.slice(i));break;
+      }
+      failures.push(key);
+    }
+  }
+  return {items,failures,stopped,missing:failures.length};
+}
+
+export async function artistKeys(ctx,signal){
+  if(ctx.type!=='users'||!idOk(ctx.q))throw Error('画师编号无效');
+  const raw=await get('/ajax/user/'+ctx.q+'/profile/all',{},signal);
+  if(!raw.illusts&&!raw.manga&&!(ctx.novels&&raw.novels))throw Error('未获得画师的作品清单');
+  const newest=(a,b)=>Number(b)-Number(a);
+  const keys=obj=>Object.keys(obj||{}).filter(idOk);
+  const works=[...new Set([...keys(raw.illusts),...keys(raw.manga)])].sort(newest);
+  if(ctx.novels)works.push(...keys(raw.novels).sort(newest).map(id=>'n'+id));
+  return works;
+}
+
+async function artistPage(ctx,n,signal){
+  ctx.ids??=await artistKeys(ctx,signal);
+  const keys=ctx.ids.slice((n-1)*perPage,n*perPage),byKey=new Map();
+  let stopped='';
+  for(const novel of [false,true]){
+    const ids=keys.filter(key=>key.startsWith('n')===novel).map(key=>novel?key.slice(1):key);
+    if(!ids.length)continue;
+    try{
+      if(novel&&byKey.size)await pause(480,signal);
+      const path='/ajax/user/'+ctx.q+'/profile/'+(novel?'novels':'illusts');
+      const data=await get(path,{'ids[]':ids,...novel?{}:{work_category:'illustManga'},is_first_page:n===1?1:0},signal);
+      if(!data.works||typeof data.works!=='object')throw Error('未能读取画师作品');
+      for(const id of ids){
+        const row=fromRow(data.works[id],novel);
+        if(row?.owner===ctx.q&&row.id===id)byKey.set(workKey(row),row);
+      }
+    }catch(e){
+      signal?.throwIfAborted();
+      if(!byKey.size)throw e;
+      stopped=e.message;
+      break;
+    }
+  }
+  const failures=keys.filter(key=>!byKey.has(key));
+  return {items:keys.map(key=>byKey.get(key)).filter(Boolean),total:ctx.ids.length,
+    last:n*perPage>=ctx.ids.length,missing:failures.length,failures,stopped};
+}
+
 export async function readPage(ctx,n,signal){
   if(!Number.isSafeInteger(n)||n<1||n>10000)throw Error('页码超出范围');
   const {type,q}=ctx,p=perPage,offset=(n-1)*p;
   let rows,last=false,total=0,expect=0;
-  if(type==='users'){
-    ctx.ids??=await authorIds({author:q,kind:'artworks'},signal);
-    total=ctx.ids.length;
-    last=offset+p>=total;
-    const ids=ctx.ids.slice(offset,offset+p);
-    if(ids.length){
-      const data=await get('/ajax/user/'+q+'/profile/illusts',{'ids[]':ids,work_category:'illustManga',is_first_page:n===1?1:0},signal);
-      if(!data.works)throw Error('未能读取画师作品');
-      rows=ids.map(id=>data.works[id]).filter((w,i)=>String(w?.userId)===q&&String(w?.id)===ids[i]);
-      expect=ids.length;
-    }else rows=[];
-  }else if(type==='bookmarks'){
+  if(type==='users')return artistPage(ctx,n,signal);
+  if(type==='bookmarks'){
     const data=await get('/ajax/user/'+q+'/illusts/bookmarks',{offset,limit:p,tag:ctx.tag,rest:ctx.rest},signal);
     rows=data.works;
     total=finite(data.total);
@@ -145,13 +208,8 @@ export async function readPage(ctx,n,signal){
     rows=data.thumbnails?.illust;
     last=!!data.page?.isLastPage;
   }else{
-    const ids=q.split(' '),slice=ids.slice((n-1)*10,n*10),items=[];
-    for(const id of slice){
-      if(items.length)await pause(480,signal);
-      const {row}=await detail(id,type==='novel',signal);
-      items.push(row);
-    }
-    return {items,total:ids.length,last:n*10>=ids.length,missing:0};
+    const ids=q.split(' '),slice=ids.slice((n-1)*10,n*10).map(id=>(type==='novel'?'n':'')+id);
+    return {...await readKeys(slice,signal),total:ids.length,last:n*10>=ids.length};
   }
   if(!Array.isArray(rows))throw Error('Pixiv 列表格式已变化，请检查登录与访问权限');
   if(!rows.length&&type==='bookmarks'&&!last)throw Error('当前收藏页不可读，请稍后继续');
