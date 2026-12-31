@@ -95,7 +95,7 @@ export function stopVideo(){
 window.addEventListener('pagehide',stopVideo);
 export async function showVideo(item,pageUrl,{ready,failed,signal,strict=false}){
   const token=++videoRequest;
-  item.previewBackup=false;
+  let backup=false;
   const choices=[item.url];
   if(!strict&&!item.stream){
     // 只有主文件明确不可用或网络超时时才使用同源备选。预览降级绝不覆盖下载地址。
@@ -110,7 +110,7 @@ export async function showVideo(item,pageUrl,{ready,failed,signal,strict=false})
       kind:item.kind,motionVideo:!!item.motionVideo},signal);
     if(token!==videoRequest||signal.aborted)return release(response?.url);
     if(response?.ok){
-      item.previewBackup=url!==item.url;
+      backup=url!==item.url;
       break;
     }
     if(!navigator.onLine||response?.permission||response?.retryAfter||[401,403,429].includes(response?.status)||
@@ -120,10 +120,13 @@ export async function showVideo(item,pageUrl,{ready,failed,signal,strict=false})
   player.onloadedmetadata=()=>{
     if(token!==videoRequest)return;
     player.hidden=false;
-    if(!item.previewBackup)item.ext=response.ext;
-    item.naturalWidth=player.videoWidth;
-    item.naturalHeight=player.videoHeight;
-    ready();
+    const {videoWidth:width,videoHeight:height}=player;
+    if(!backup){
+      item.ext=response.ext;
+      item.naturalWidth=width;
+      item.naturalHeight=height;
+    }
+    ready(backup?{width,height,ext:response.ext}:null);
     if(item.motionVideo&&!matchMedia('(prefers-reduced-motion: reduce)').matches)player.play().catch(()=>{});
   };
   player.onerror=()=>{

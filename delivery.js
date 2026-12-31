@@ -60,7 +60,9 @@ export async function retryLocation(rows){
     const handle=await readEntry('batch:'+id);
     const failed=rows.filter(row=>row.directory===id);
     if(!failed.some(row=>row.chooseAgain) && await permission(handle)==='granted')continue;
-    return openChoice({reason:'retry',msg:{type:'retry'},retryIds:failed.map(r=>r.id),target:{base:'',label:handle?.name||'原目录'}},handle);
+    const request={reason:'retry',msg:{type:'retry'},retryIds:failed.map(r=>r.id),target:{base:'',label:handle?.name||'原目录'}};
+    if(failed.some(row=>row.keepReceipt))request.receiptDirectory=id;
+    return openChoice(request,handle);
   }
   return null;
 }
@@ -79,9 +81,15 @@ export async function finishChoice(msg,sender,submit){
     // 已经提交的任务沿用原设置。等待确认期间开启无痕时，新批次也按无痕提交。
     const privateNow=(await loadLocation()).privateMode;
     if(privateNow&&request.reason!=='retry')request.target.privateMode=true;
-    await bindDirectory(id,handle);
-    bound=true;
-    request.target.directory=id;
+    // 回执绑定的是原批次。用户重新授权同一目录时要更新句柄并沿用该批次，不能仅按目录名判断。
+    let directory=id;
+    if(request.reason==='retry'&&request.receiptDirectory&&handle){
+      const original=await readEntry('batch:'+request.receiptDirectory);
+      if(original&&await handle.isSameEntry(original))directory=request.receiptDirectory;
+    }
+    await bindDirectory(directory,handle);
+    bound=directory===id; // 提交失败仅回收本次新建的绑定，不删除已经恢复授权的原目录。
+    request.target.directory=directory;
     request.target.label=handle.name;
     const result=await submit(request);
     bound=false;

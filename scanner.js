@@ -42,11 +42,43 @@ export async function scanPage(opts) {
     }
     return o.includeDataUrls && url.length < 262144 && /^data:image\//i.test(url) ? url : '';
   };
+  // 空 src 的 DOM 属性有时会解析到当前网页。所有图片候选都先排除文档、锚点与导航地址。
+  const documents=new Set([usable(location.href),usable(document.baseURI)]);
+  const biliPage=/^https:\/\/(?:[\w-]+\.)*bilibili\.com$/i.test(location.origin);
+  function imageSource(raw){
+    if(!raw||/^\s*#/.test(raw))return '';
+    const url=usable(raw);
+    if(!url||documents.has(url))return '';
+    if(biliPage&&url.startsWith('https:')){
+      const u=new URL(url);
+      // B 站主站、空间和接口域上常见的作品链接并非图片，独立图片 CDN 不受此限制。
+      if(/^(?:(?:www|m|space|api|search|live|t|player)\.)?bilibili\.com$/i.test(u.hostname)&&
+         !/\.(?:jpe?g|png|webp|gif|avif|svg|bmp|ico)$/i.test(u.pathname))return '';
+    }
+    return url;
+  }
+  // 只识别公开封面及已知的尺寸、转码和样式后缀，不改写签名或未知变换。
+  const coverPath=/^https:\/\/i\d+\.hdslb\.com\/bfs\/archive\//i;
+  function coverOriginal(raw){
+    if(!biliPage||!raw)return '';
+    const m=/^(https:\/\/i\d+\.hdslb\.com\/bfs\/archive\/[a-f\d]{32,64}\.(?:jpe?g|png|webp|avif|gif))(?:@([^?#]+))?$/i.exec(raw);
+    if(!m)return '';
+    const spec=m[2];
+    if(!spec||/^\.(?:avif|webp|jpe?g|png)$/i.test(spec))return m[1];
+    return /^(?:\d{1,5}[wh](?:_\d{1,5}[whcqs])*(?:_![a-z\d-]+)?|!web-[a-z\d-]+)(?:\.(?:avif|webp|jpe?g|png))?$/i.test(spec)?m[1]:'';
+  }
+  function coverChoices(urls,thumb){
+    // 备用下载优先较大尺寸，同时保留页面正在显示的那张图。
+    const width=u=>Number(u.match(/@(\d{1,5})w/i)?.[1])||0;
+    const choices=[...new Set(urls)].sort((a,b)=>width(b)-width(a)).slice(0,2);
+    if(thumb&&choices.length===2&&!choices.includes(thumb))choices[1]=thumb;
+    return choices;
+  }
   function parseSet(value) {
     const parts=[];
     const re=/(?:^|,\s*)\s*(\S+?)\s+(\d+(?:\.\d+)?)([wx])\s*(?=,|$)|(?:^|,\s*)\s*([^\s,]+)\s*(?=,|$)/g;
     for (const m of String(value||'').matchAll(re)) {
-      const url=usable(m[1]||m[4]);
+      const url=imageSource(m[1]||m[4]);
       if (url) parts.push({url,score:Number(m[2]||1)*(m[3]==='w'?1:1000),w:m[3]==='w'?Number(m[2]):0});
     }
     return parts;
@@ -218,6 +250,13 @@ export async function scanPage(opts) {
       if (height > prev.height) prev.height=height;
       if (!prev.name && name) prev.name=name;
       if (!prev.thumb && meta.thumb) prev.thumb=meta.thumb;
+      if (biliPage&&coverPath.test(url)) {
+        if(meta.from==='img'&&prev.from==='bg'){
+          prev.from='img';
+          if(meta.thumb)prev.thumb=meta.thumb;
+        }
+        if(meta.alternatives?.length)prev.alternatives=coverChoices([...prev.alternatives,...meta.alternatives],prev.thumb);
+      }
       if (meta.motionVideo) {prev.motionVideo=true;prev.kind='animation';}
       if (meta.postId && !prev.postId) prev.postId=meta.postId;
       if(meta.authorName && prev.postId===meta.postId)prev.authorName=meta.authorName;
@@ -404,6 +443,67 @@ export async function scanPage(opts) {
   let bgBudget = 6000;
   let bgDeadline;
 
+  const fullAttrs=['data-original','data-full','data-large','data-hi-res','data-origin','data-actualsrc'];
+  const lazyAttrs=['data-src','data-lazy-src','data-image','data-lazy','data-url','data-echo'];
+  function imageSets(el){
+    const sets=[el.getAttribute('srcset'),el.getAttribute('data-srcset')];
+    if(el.parentElement?.localName==='picture'){
+      for(const s of el.parentElement.querySelectorAll('source')){
+        if(s.media&&!matchMedia(s.media).matches&&o.quality!=='all')continue;
+        sets.push(s.srcset,s.getAttribute('data-srcset'));
+      }
+    }
+    return sets;
+  }
+  // 只等地址，不等图片下载。限定当前屏中的空图，不为离屏懒加载逐个增加等待。
+  async function waitForCovers(){
+    const rows=document.images;
+    if(!biliPage||!isTop||!rows||o.waitForCovers===false||items.length>=limit||!window.innerHeight)return;
+    const attrs=['src',...fullAttrs,...lazyAttrs];
+    const ready=el=>imageSource(el.currentSrc)||attrs.some(k=>imageSource(el.getAttribute(k)))||
+      imageSets(el).some(set=>set&&parseSet(set).length);
+    const visibleBlanks=()=>{
+      const waiting=[];
+      for(let i=0;i<Math.min(512,rows.length)&&waiting.length<24;i++){
+        const el=rows[i];
+        if(ready(el)||el.closest('video'))continue;
+        const box=el.getBoundingClientRect?.();
+        if(box&&box.width>=24&&box.height>=16&&box.bottom>0&&box.top<window.innerHeight&&
+          box.right>0&&box.left<window.innerWidth)waiting.push(el);
+      }
+      return waiting;
+    };
+    // 首屏可能只挂载了播放图标，封面节点还没插入。
+    const home=location.origin==='https://www.bilibili.com'&&location.pathname==='/'&&!o.autoScroll;
+    const shell=()=>home&&(!rows.length||rows.length===1&&
+      /^https:\/\/i\d+\.hdslb\.com\/bfs\/static\//i.test(imageSource(rows[0].currentSrc||rows[0].getAttribute('src'))));
+    let waiting;
+    const deadline=Date.now()+800;
+    for(let i=0;i<8&&snapshot===location.href;i++){
+      if(!shell()){
+        // 空壳挂载或框架替换了占位节点时，按当前视口重查，仍共用原来的截止时间。
+        if(!waiting||waiting.some(el=>el.isConnected===false))waiting=visibleBlanks();
+        if(waiting.every(ready))break;
+      }
+      const left=deadline-Date.now();
+      if(left<=0)break;
+      await sleep(Math.min(100,left));
+    }
+  }
+  function addCover(ranked,current,name,from,el){
+    if(!biliPage||o.quality==='all')return false;
+    const first=o.quality==='current'&&current?current:ranked[0];
+    if(!first||!coverPath.test(first))return false;
+    const key=coverOriginal(first);
+    const url=o.quality==='hd'&&key?key:first;
+    const backups=key?ranked.filter(u=>u!==url&&coverOriginal(u)===key):[];
+    const thumb=o.quality==='current'?undefined:backups.includes(current)?current:backups[0];
+    const measured=from==='img'&&current===url;
+    add(url,{name,from,thumb,hd:url!==current&&o.quality==='hd',alternatives:coverChoices(backups,thumb),
+      width:measured?el.naturalWidth:0,height:measured?el.naturalHeight:0});
+    return true;
+  }
+
   const handleElement = (el) => {
     const tag = el.localName;
 
@@ -427,37 +527,35 @@ export async function scanPage(opts) {
     if ((tag==='img'||tag==='a') && el.closest('video')) return;
     if (tag==='a') {
       const link=usable(el.getAttribute('href'));
-      if (!link || !link.startsWith('http')) return;
-      const ext=formatOf(link);
-      if (videoExts.has(ext) || playlist(new URL(link),el.type) || /^video\/(?:mp4|webm|quicktime|x-m4v)$/i.test(el.type)) video(el);
-      else if (animations.has(ext)) add(link,{from:'link',name:el.download||el.title});
-      return;
+      if (link&&link.startsWith('http')) {
+        const ext=formatOf(link);
+        if (videoExts.has(ext) || playlist(new URL(link),el.type) || /^video\/(?:mp4|webm|quicktime|x-m4v)$/i.test(el.type)) video(el);
+        else if (animations.has(ext)) add(link,{from:'link',name:el.download||el.title});
+      }
+      if(!biliPage)return; // 有些视频封面直接用链接的背景图显示。
     }
 
     if (tag === 'img') {
       const attr = name => el.getAttribute(name) || '';
-      const current=usable(el.currentSrc || el.src);
-      const full=['data-original','data-full','data-large','data-hi-res','data-origin','data-actualsrc']
-        .map(k=>usable(attr(k))).filter(Boolean);
-      const link=usable(el.closest?.('a[href]')?.getAttribute('href'));
+      const src=imageSource(attr('src'));
+      const current=imageSource(el.currentSrc)||src;
+      const full=fullAttrs
+        .map(k=>imageSource(attr(k))).filter(Boolean);
+      const link=imageSource(el.closest?.('a[href]')?.getAttribute('href'));
       if (link && link.startsWith('http') && (videoExts.has(formatOf(link)) || playlist(new URL(link),'') || animations.has(formatOf(link)))) return;
       if (link && /^https?:/i.test(link) && /\.(jpe?g|png|gif|bmp|avif|webp|tiff?|svg)$/i.test(new URL(link).pathname)) {
         full.push(link);
       }
-      const lazy=['data-src','data-lazy-src','data-image','data-lazy','data-url','data-echo']
-        .map(k=>usable(attr(k))).filter(Boolean);
-      const sets=[attr('srcset'),attr('data-srcset')];
-      if (el.parentElement?.localName==='picture') {
-        for (const s of el.parentElement.querySelectorAll('source')) {
-          if (s.media && !matchMedia(s.media).matches && o.quality!=='all') continue;
-          sets.push(s.srcset,s.getAttribute('data-srcset'));
-        }
-      }
+      const lazy=lazyAttrs
+        .map(k=>imageSource(attr(k))).filter(Boolean);
+      const sets=imageSets(el);
       const variants=sets.flatMap(parseSet).sort((a,b)=>b.score-a.score);
-      const ranked=[...full,...variants.map(v=>v.url),...lazy,current,usable(attr('src'))].filter(Boolean);
+      const alt=attr('alt').trim();
+      const name=alt.length>=2 && alt.length<=60 ? alt : '';
+      const ranked=[...full,...variants.map(v=>v.url),...lazy,current,src].filter(Boolean);
+      if(addCover(ranked,current,name,'img',el))return;
       const unique=[...new Set(o.quality==='current' && current ? [current,...ranked] : ranked)];
       if (!unique.length) return;
-      const alt=attr('alt').trim();
       const urls=o.quality==='all' ? unique : unique.slice(0,1);
       for (const url of urls) {
         const w=variants.find(v=>v.url===url)?.w || 0;
@@ -465,15 +563,15 @@ export async function scanPage(opts) {
         const height=width && el.naturalWidth ? Math.round(width*el.naturalHeight/el.naturalWidth) : 0;
         const rest=unique.filter(u=>u!==url && u.startsWith('http'));
         if (current && current!==url && current.startsWith('http') && rest.length>1) rest.splice(1,0,current);
-        add(url,{width,height,name:alt.length>=2 && alt.length<=60 ? alt : '',from:'img',
-          thumb:current!==url&&current.startsWith('http')&&new URL(current).origin===new URL(url).origin?current:'',
+        add(url,{width,height,name,from:'img',
+          thumb:!(biliPage&&o.quality==='all')&&current!==url&&current.startsWith('http')&&new URL(current).origin===new URL(url).origin?current:'',
           hd:url!==current && o.quality==='hd',alternatives:o.quality==='all' ? [] : [...new Set(rest)].slice(0,2)});
       }
       return;
     }
 
     if (tag === 'input' && String(el.getAttribute('type') || '').toLowerCase() === 'image') {
-      const src = el.getAttribute('src');
+      const src = imageSource(el.getAttribute('src'));
       if (src) add(src, { width: el.clientWidth, height: el.clientHeight, from: 'img' });
       return;
     }
@@ -499,8 +597,9 @@ export async function scanPage(opts) {
     let guard = 0;
     while ((match = BG_RE.exec(bg)) !== null && guard < 6) {
       guard += 1;
-      const url = match[2];
-      if (url) add(url, { width: boxWidth, height: boxHeight, from: 'bg' });
+      const url = imageSource(match[2]);
+      if (!url||tag==='a'&&!coverPath.test(url))continue;
+      if (!addCover([url],url,'','bg',el))add(url,{width:boxWidth,height:boxHeight,from:'bg'});
     }
   };
 
@@ -549,6 +648,7 @@ export async function scanPage(opts) {
         if (items.length>=limit || xPosts.size>=limit) {limited=true;break;}
         window.scrollTo(0,y);
         await sleep(Math.max(60,o.scrollDelay));
+        if(snapshot!==location.href)break;
         collect();
       }
     } catch {
@@ -562,6 +662,13 @@ export async function scanPage(opts) {
   };
 
   await autoScroll();
+  if(biliPage){
+    if(snapshot===location.href)await waitForCovers();
+    if(snapshot!==location.href)return {
+      frame:isTop?'top':'sub',page:{url:location.origin+'/',changed:true,problem:'页面已切换，请重新扫描。'},
+      items:[],total:0,limited:false,
+    };
+  }
   bgDeadline=Date.now()+3000;
   walk(document,0);
 

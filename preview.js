@@ -52,6 +52,55 @@ export function xThumbChoices(raw,pageUrl){
   return [...new Set([u.href,raw])];
 }
 
+export function missingImage(res){
+  if(!res||res.cancelled||res.permission||res.retryAfter)return false;
+  if([400,404,410].includes(res.status))return true;
+  return !!res.invalidContent&&(!res.status||res.status>=200&&res.status<300);
+}
+
+// 只重试一次明确的瞬时错误。登录、授权、冷却或离线时不继续请求。
+function transientImage(res){
+  return res?.retryable&&!res.cancelled&&!res.permission&&!res.retryAfter&&
+    ([408,500,502,503,504].includes(res.status)||!res.status&&
+      (res.error==='请求超时'||res.error==='预览连接中断'));
+}
+function retryDelay(signal){
+  return new Promise(resolve=>{
+    const id=setTimeout(finish,800);
+    function finish(){
+      clearTimeout(id);
+      signal.removeEventListener('abort',finish);
+      resolve();
+    }
+    if(signal.aborted)finish();
+    else signal.addEventListener('abort',finish,{once:true});
+  });
+}
+export async function previewImage({url,backups=[],retry,signal,load,stage,online=()=>navigator.onLine}){
+  const cancelled={cancelled:true};
+  if(signal.aborted)return cancelled;
+  let res=await load(url);
+  if(signal.aborted)return cancelled;
+  if(!res.ok&&retry&&transientImage(res)&&online()){
+    stage('正在重试原图…');
+    await retryDelay(signal);
+    if(signal.aborted)return cancelled;
+    if(!online())return res;
+    res=await load(url);
+  }
+  if(signal.aborted)return cancelled;
+  if(res.ok||!(missingImage(res)||retry&&transientImage(res)))return res;
+  for(const candidate of backups){
+    if(signal.aborted||!online())break;
+    stage('正在加载备用预览…');
+    res=await load(candidate);
+    if(signal.aborted)return cancelled;
+    if(res.ok)return {...res,backup:candidate};
+    if(!missingImage(res))break;
+  }
+  return res;
+}
+
 export function failureText(result){
   if(result?.permission)return result.error;
   if(!navigator.onLine)return '网络已断开，连接后可重试';

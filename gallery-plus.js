@@ -19,6 +19,37 @@ export function copyable(raw){
     return true;
   }catch{return false;}
 }
+// 仅自动尝试同源、无敏感参数且外观为图片的地址，不能把一般的 data-url 当作接口来访问。
+export function imageBackups(item,pageUrl,quality){
+  if(quality!=='hd'||item.original||item.workId||item.motionVideo||item.kind==='video'||
+    xPage(pageUrl)||!copyable(item.url))return [];
+  const origin=new URL(item.url).origin;
+  return [...new Set([...(item.alternatives||[]),item.thumb])].filter(url=>{
+    if(!url||url===item.url||!copyable(url))return false;
+    const u=new URL(url);
+    return u.origin===origin&&(url===item.thumb||/\.(?:jpe?g|png|gif|apng|webp|avif|bmp|tiff?|svg)$/i.test(u.pathname));
+  }).slice(0,2);
+}
+// 切换画质时只迁移到本轮实际扫描到的地址。共享占位图或多对多关系需要重新选择。
+export function remapSelection(selected,items){
+  const direct=new Set(items.map(item=>item.url));
+  const selectedNow=new Set(),owners=new Map();
+  for(const item of items){
+    if(item.workId||item.original||item.kind!=='image'||!copyable(item.url))continue;
+    const origin=new URL(item.url).origin;
+    for(const url of new Set([item.thumb,...(item.alternatives||[])])){
+      if(!selected.has(url)||direct.has(url)||!copyable(url)||new URL(url).origin!==origin)continue;
+      owners.set(url,owners.has(url)?null:item.url);
+    }
+  }
+  let dropped=0;
+  for(const url of selected){
+    const target=direct.has(url)?url:owners.get(url);
+    if(target)selectedNow.add(target);else dropped++;
+  }
+  return {selected:selectedNow,dropped};
+}
+
 export function linkLabel(url){
   if(copyable(url))return url;
   try{return new URL(url).origin+' · 已隐藏可能含凭据的链接';}catch{return '';}
@@ -99,7 +130,7 @@ export async function scanFeed(tabId,snapshot,opts,count,signal,progress){
         await delay(Math.max(reached?1250:680,Math.min(3000,opts.scrollDelay||0)),signal);
         if(signal.aborted)break;
       }
-      const result=await run(scanPage,{...opts,autoScroll:false});
+      const result=await run(scanPage,{...opts,autoScroll:false,waitForCovers:i===0});
       if(!result?.page||result.page.problem||result.page.url!==snapshot||result.page.artwork||result.page.workList){
         throw Error('此页面暂时无法连续采集，请重新扫描');
       }

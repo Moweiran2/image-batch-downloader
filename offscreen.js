@@ -156,7 +156,7 @@ async function fetchMedia({url,expected,source,authorized,media={}},controller) 
   // 无数据进展时及时释放名额。持续收到数据的大文件另设总时限。
   const idle=media.thumbnail?(new URL(url).origin==='https://pbs.twimg.com'?8000:15000):media.video?60000:45000;
   const ceiling=media.probe?12000:media.thumbnail?30000:media.video?720000:180000;
-  let stalled,deadline=0,timedOut=false;
+  let stalled,deadline=0,timedOut=false,received=false;
   const expire=()=>{timedOut=true;controller.abort();};
   const timer=setTimeout(expire,ceiling);
   const progress=()=>{
@@ -175,6 +175,7 @@ async function fetchMedia({url,expected,source,authorized,media={}},controller) 
     const {credentials}=imagePolicy(url,source,authorized);
     const headers=media.probe?{Range:'bytes=0-'+(PROBE_LIMIT-1)}:undefined;
     const response=await fetch(url,{method:'GET',headers,signal:controller.signal,credentials,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
+    received=true;
     if(media.probe)return await probeKind(response);
     progress();
     try{return await readMedia(response,controller,expected,media,progress);}
@@ -185,6 +186,7 @@ async function fetchMedia({url,expected,source,authorized,media={}},controller) 
   } catch (e) {
     if(controller.signal.aborted&&!timedOut&&e.name==='AbortError')return {ok:false,cancelled:true};
     return {ok:false,error:timedOut?'请求超时':e.name==='TypeError'?'媒体请求失败，请核对来源授权或是否存在跳转':e.message,
+      needsAccessCheck:!received&&!timedOut&&e.name==='TypeError',
       status:e.status||0,invalidContent:!!e.invalidContent,retryAfter:e.retryAfter||0,retryable:e.retryable ?? true};
   } finally {
     clearTimeout(stalled);

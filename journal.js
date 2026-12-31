@@ -193,7 +193,8 @@ function pack(job){
     row.downloadId=job.downloadId;
     row.historyKey=job.historyKey;
     row.rootId=job.rootId;row.bytes=job.bytes;
-    row.fellBack=!!(job.used&&job.used!==job.url);
+    // 恢复记录不存实际使用的地址。回执暂不可读时再次写入，沿用已确认的回退标记。
+    row.fellBack=!!(job.fellBack||(job.used&&job.used!==job.url));
     row.actualWidth=job.actualWidth;
     row.actualHeight=job.actualHeight;
   }

@@ -38,7 +38,7 @@ globalThis.chrome={
     get:async()=>{if(closed)throw Error('test tab closed');return tab;}
   }
 };
-const {prepare,finishChoice}=await import('../delivery.js');
+const {prepare,finishChoice,retryLocation}=await import('../delivery.js');
 
 const missing=()=>new DOMException('missing','NotFoundError');
 class Folder {
@@ -46,6 +46,7 @@ class Folder {
   dirs=new Map();
   name='fixture';
   async queryPermission(){return 'granted';}
+  async isSameEntry(other){return this.files===other.files;}
   async getDirectoryHandle(name,{create}={}){
     if(!this.dirs.has(name)){
       if(!create)throw missing();
@@ -163,6 +164,68 @@ async function choose(){
   entries.set('selection:'+id,new Folder());
   return {id};
 }
+
+async function chooseRetry({same=true,keepReceipt=true}={}){
+  const {job,row,root}=setup();
+  assert.equal((await writeImage(job,blob)).ok,true);
+  root.queryPermission=async()=>'prompt';
+  const response=await retryLocation([{...row,keepReceipt}]);
+  assert.equal(response.choosing,true);
+  const id=tab.url.split('#')[1];
+  const selected=new Folder();
+  if(same){
+    selected.files=root.files;
+    selected.dirs=root.dirs;
+  }else{
+    // 不同目录也放入同名、同大小、同时间的文件，禁止仅按文件属性判为原件。
+    entries.set('batch:other',selected);
+    assert.equal((await writeImage({...job,id:'other',batch:'other'},blob)).ok,true);
+  }
+  entries.set('selection:'+id,selected);
+  return {job,row,root,selected,msg:{id}};
+}
+
+test('重新授权同一个目录时保留批号，已有回执仍可核对且不重复保存',async()=>{
+  const {job,row,selected,msg}=await chooseRetry();
+  await finishChoice(msg,{...tab,tab},async request=>{
+    assert.equal(request.target.directory,row.directory);
+    assert.equal(entries.get('batch:'+row.directory),selected);
+    assert.equal(await readReceipt({...row,directory:request.target.directory}),job.filename);
+    return {ok:true,count:1};
+  });
+  assert.equal(selected.files.size,1);
+  assert.equal(entries.has('batch:'+msg.id),false);
+  assert.equal(session.size,0);
+});
+
+test('重试改选另一个目录，不能凭同名同大小的文件复用旧目录回执',async()=>{
+  const {row,root,selected,msg}=await chooseRetry({same:false});
+  await finishChoice(msg,{...tab,tab},async request=>{
+    assert.equal(request.target.directory,msg.id);
+    assert.equal(entries.get('batch:'+msg.id),selected);
+    assert.equal(await readReceipt({...row,directory:request.target.directory}),null);
+    return {ok:true,count:1};
+  });
+  assert.equal(entries.get('batch:'+row.directory),root);
+});
+
+test('同目录重新授权后提交失败，不清除原批次绑定和回执',async()=>{
+  const {job,row,msg,selected}=await chooseRetry();
+  await assert.rejects(finishChoice(msg,{...tab,tab},async()=>{throw Error('test failure');}),/test failure/);
+  assert.equal(entries.get('batch:'+row.directory),selected);
+  assert.equal(await readReceipt(row),job.filename);
+  assert.equal(entries.has('batch:'+msg.id),false);
+  assert.equal(entries.has('last'),false);
+});
+
+test('没有待核验回执的失败项重新选择同目录时仍使用新的批号',async()=>{
+  const {row,root,msg}=await chooseRetry({keepReceipt:false});
+  await finishChoice(msg,{...tab,tab},async request=>{
+    assert.equal(request.target.directory,msg.id);
+    return {ok:true,count:1};
+  });
+  assert.equal(entries.get('batch:'+row.directory),root);
+});
 
 test('目录选择页打开即关闭时清理未提交的会话，避免阻塞下次清理',async()=>{
   setup();

@@ -2,7 +2,7 @@
   "name": "media-resume-tests",
   "private": true,
   "scripts": {
-    "test": "node --test transfer.test.mjs worker.test.mjs pixiv.test.mjs privacy-switch.test.mjs save.test.mjs",
+    "test": "node --test transfer.test.mjs worker.test.mjs pixiv.test.mjs privacy-switch.test.mjs save.test.mjs bili.test.mjs preview.test.mjs",
     "test:edge": "node --test edge-resume.cjs"
   },
   "devDependencies": {

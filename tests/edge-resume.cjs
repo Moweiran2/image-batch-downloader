@@ -63,6 +63,7 @@ async function setup(t, fault='') {
   const calls = [];
   const server = createServer((req, res) => {
     const name = new URL(req.url, origin).pathname;
+    if(name==='/full.png'||name==='/small.png')calls.push({name});
     if (!video || !/^\/[a-z]+\.webm$/.test(name)) return res.writeHead(404).end();
     const first = !calls.some(row => row.name === name);
     const range = req.headers.range || '';
@@ -446,7 +447,7 @@ test('重启时逐项核对旧写入回执，文件已删除或大小改变不�
 const receiptAdapter = `
 const originalGet = FileSystemDirectoryHandle.prototype.getFileHandle;
 FileSystemDirectoryHandle.prototype.getFileHandle = async function(name, ...rest) {
-  if(name==='checked.webm'&&(await chrome.storage.local.get('denyReceipt')).denyReceipt){
+  if((name==='checked.webm'||name==='checked.png')&&(await chrome.storage.local.get('denyReceipt')).denyReceipt){
     await chrome.storage.local.remove('denyReceipt');
     throw new DOMException('fixture only','NotReadableError');
   }
@@ -481,6 +482,53 @@ test('回执暂时不可核验时允许重试，恢复访问后应直接确认�
   assert.equal((await app.send('retry')).count,1);
   await eventually(async () => (await app.status()).done===1,'再次核验保存成功');
   assert.equal((await app.send('storage-stats')).recoveryCount,0);
+  assert.equal(app.calls.length,0);
+});
+
+test('备用图回执暂时不可读，连续重启后仍显示回退且可以补下首选图', {timeout:90000}, async t => {
+  const app=await setup(t,'receipt');
+  const id=await app.evaluate(async origin=>{
+    const {checkpoint,retention}=await import('./journal.js');
+    const {bindDirectory}=await import('./directory.js');
+    const {writeImage}=await import('./writer.js');
+    const dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('out');
+    const directory=crypto.randomUUID(),id=crypto.randomUUID();
+    await bindDirectory(directory,dir);
+    const canvas=new OffscreenCanvas(64,36);
+    canvas.getContext('2d').fillRect(0,0,64,36);
+    const data=await canvas.convertToBlob({type:'image/png'});
+    const result=await writeImage({id,batch:directory,filename:'checked.png'},data);
+    if(!result.ok)throw Error(result.error);
+    await checkpoint([{id,batch:directory,directory,bytes:data.size,state:'saving',name:'cover',
+      page:origin,url:origin+'full.png',used:origin+'small.png',alternatives:[origin+'small.png'],
+      actualWidth:64,actualHeight:36,mediaKind:'image',index:1,total:1,retries:0,
+      expires:Date.now()+retention,resume:true}]);
+    await chrome.storage.local.set({denyReceipt:true});
+    return id;
+  },app.origin);
+  await app.close();
+  await app.open();
+  const first=await app.status();
+  assert.equal(first.done,0);
+  assert.equal(first.failed,1);
+  assert.match(first.errors[0].error,/回执/);
+  assert.equal((await app.send('storage-stats')).recoveryCount,1);
+  await app.close();
+  await app.open();
+  const restored=await app.status();
+  assert.equal(restored.done,1);
+  assert.equal(restored.failed,0);
+  assert.equal(restored.fallback,1);
+  assert.deepEqual(restored.fallbacks,[{id,name:'cover',width:64,height:36}]);
+  assert.equal((await app.send('report')).rows.find(r=>r.id===id).fallback,true);
+  assert.equal((await app.send('storage-stats')).recoveryCount,0);
+  assert.equal((await app.send('pause-queue')).ok,true);
+  assert.equal((await app.send('retry-original',{id})).count,1);
+  assert.equal((await app.status()).queued,1);
+  const upgrade=await app.evaluate(async()=>Object.values(await chrome.storage.session.get(null))
+    .find(job=>job?.originalOnly===true));
+  assert.equal(upgrade.url,app.origin+'full.png');
+  assert.deepEqual(upgrade.alternatives,[]);
   assert.equal(app.calls.length,0);
 });
 

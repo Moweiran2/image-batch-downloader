@@ -212,7 +212,7 @@ async function retrieve(url, page, expected, privateMode=false, media={}, signal
   if(playlist)policy.referrer='';
   if((media.imported||xPage(source)||media.video&&new URL(url).origin!==source)&&
      !await chrome.permissions.contains({origins:[pattern(new URL(url).origin)]}))
-    return {ok:false,error:'该媒体站点未授权或已撤销，请重新授权',retryable:false};
+    return {ok:false,error:'该媒体站点未授权或已撤销，请重新授权',permission:true,retryable:false};
   const unlock=await lockUrl(url,!!policy.referrer,signal);
   let rule;
   try {
@@ -427,6 +427,13 @@ async function processJob(j) {
   const errors=[];
   const mainOnly=j.original||j.strict||j.originalOnly;
   for(const url of (mainOnly?[j.url]:[j.url,...j.alternatives])){
+    if(img?.status===403){
+      // X 可能仅拒绝原尺寸。仅允许同一公开媒体已列出的其他尺寸，不跨来源或文件。
+      if(video||!xPage(j.page))break;
+      try{
+        if(strictSource(url,j.page,false)!==strictSource(j.url,j.page,false))break;
+      }catch{break;}
+    }
     for(let attempt=0;attempt<=j.retries;attempt++){
       j.attempt=attempt+1;
       if(attempt)await wait(700*2**(attempt-1));
@@ -449,6 +456,7 @@ async function processJob(j) {
     if(img?.ok){j.used=url;break;}
     if(offline())return requeue(j);
     errors.push(img?.error||'没有收到抓取结果');
+    if(img?.permission||img?.cancelled||img?.status===401)break;
   }
   if(!img?.ok)return finish(j,'failed',(mainOnly?'未保存原始文件 · ':'')+[...new Set(errors)].join(' / '));
   j.blob=img.url;
@@ -869,6 +877,12 @@ async function change(msg,redirect=null) {
     if(result)return result;
   }
   if(redirect&&!rows.length)throw Error('原任务已处理或已清除');
+  if(redirect){
+    // 旧式回执只有相对路径。换了实际目录时不能用新目录的同名文件证明旧任务成功。
+    const moved=rows.filter(j=>j.keepReceipt&&j.directory!==redirect.target.directory);
+    if(moved.length)await removeEntries(moved.map(j=>'receipt:'+j.id));
+    for(const j of moved)delete j.keepReceipt;
+  }
   for (const j of rows) {
     if(redirect)j.directory=redirect.target.directory;
     if(j.kind==='work'){
@@ -1081,7 +1095,8 @@ async function handle(msg,sender,signal) {
     try {
       const thumbnail=!video&&!probe&&!msg.large&&msg.thumbnail===true;
       const media={video,motionVideo,probe,thumbnail,maxVideoMiB:videoMiB,stream:msg.stream};
-      if(thumbnail)media.digest=false;
+      // 图库显示可省去摘要；其他调用方仍按原有协议接收完整文件摘要。
+      if(thumbnail||(!video&&msg.digest===false))media.digest=false;
       const res=await retrieve(url,new URL(page).origin+'/',null,(await loadLocation()).privateMode,media,signal);
       if (res.ok&&!probe) setTimeout(()=>release(res.url),video?600000:20000);
       return res;

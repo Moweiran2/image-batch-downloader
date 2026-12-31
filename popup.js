@@ -1,4 +1,4 @@
-import {createThumbnails,requestPreview,xThumbChoices,failureText} from './preview.js';
+import {createThumbnails,requestPreview,xThumbChoices,failureText,missingImage,previewImage} from './preview.js';
 import {initGalleryLayout} from './layout.js';
 import {optionalOrigin,pattern,xPage} from './network.js';
 import {readX,mergeX} from './x-media.js';
@@ -18,7 +18,7 @@ import {
 } from './lib.js';
 import { scanPage } from './scanner.js';
 import {grantSites} from './permissions.js';
-import {matchesPost,groupByPost,pageScope,scanFeed,pixelLabel,linkLabel} from './gallery-plus.js';
+import {matchesPost,groupByPost,pageScope,scanFeed,pixelLabel,linkLabel,copyable,imageBackups,remapSelection} from './gallery-plus.js';
 import {setupTools} from './gallery-tools.js';
 
 const params = new URLSearchParams(location.search);
@@ -147,7 +147,7 @@ async function probeAnimations(){
       if(result?.url)chrome.runtime.sendMessage({type:'release-preview',url:result.url}).catch(()=>{});
       if(probing!==run)break;
       if(result?.ok)identifyPreview(item,result);
-      else await offerSite(item.url,el('mediaRow'));
+      else if(result?.needsAccessCheck&&navigator.onLine)await offerSite(item.url,el('mediaRow'));
       run.done++;
       notice();
     }
@@ -184,11 +184,28 @@ function identifyPreview(item,result){
   }
   if(!probing&&picker.selected.length<3)notice();
 }
+let sizeTimer;
+function updatePixels(item,width,height){
+  if(!width||!height||item.width===width&&item.height===height)return;
+  const minW=parseNum(el('minW').value),minH=parseNum(el('minH').value);
+  const matches=(w,h)=>(!w||w>=minW)&&(!h||h>=minH);
+  const recheck=matches(item.width,item.height)!==matches(width,height)||
+    ['area-desc','area-asc'].includes(el('sortSel').value);
+  item.width=width;
+  item.height=height;
+  if(recheck){
+    // 解码可能连续完成。合并重排，正在看大图时延后到关闭再更新列表。
+    refreshTypes=true;
+    clearTimeout(sizeTimer);
+    sizeTimer=setTimeout(reconcileTypes,160);
+  }
+}
 function reconcileTypes(){
   if(!refreshTypes||!el('viewer').hidden)return;
   refreshTypes=false;
-  const previous=el('grid').scrollTop;
+  const previous=el('grid').scrollTop,limit=shownCount;
   applyFilters();
+  shownCount=Math.max(shownCount,limit);
   render();
   el('grid').scrollTop=previous;
 }
@@ -644,7 +661,7 @@ function bindEvents() {
   // 大图预览浮层
   el('viewerImg').addEventListener('load',drawAura);
   el('viewerClose').addEventListener('click', closeViewer);
-  el('viewerRetry').onclick=()=>{
+  el('viewerRetryFull').onclick=el('viewerRetry').onclick=()=>{
     const item=viewerItem();
     if(!item)return;
     el('viewerClose').focus({preventScroll:true});
@@ -662,7 +679,7 @@ function bindEvents() {
     if (item?.original || item?.workId) {
       const zoomed=el('viewerCanvas').classList.toggle('actual-size');
       el('viewerOpen').textContent=zoomed?'适应窗口':'实际大小';
-    } else if (item) openOriginal(item.url);
+    } else if (item) openOriginal(viewerState.backup?.url||item.url);
   });
   el('viewerDownload').addEventListener('click', () => {
     const item = viewerItem();
@@ -796,6 +813,7 @@ async function rescan(withScroll,{append=false,steps=0}={}) {
     }
 
     const main=frames.find(f=>f.frameId===0)?.result;
+    if(main?.page?.changed)throw Error('来源页面已切换，请重新扫描');
     if(main?.page && xPage(main.page.url)){
       if(!onX&&tab.url)throw Error('来源页面已切换，请重新扫描');
       const more=scrolling&&main.page.url===tab.url?await scrolling:await readX(tab.id,main.page.url).catch(()=>[]);
@@ -804,7 +822,7 @@ async function rescan(withScroll,{append=false,steps=0}={}) {
     }
     const work=frames.find(f=>f.frameId===0 && (f.result?.page?.artwork || f.result?.page?.workList));
     if (onlyWork && !work) throw new Error('作品页已切换，请重新扫描');
-    if(main?.page&&!main.page.problem&&scope){
+    if(main?.page&&scope){
       const current=await chrome.tabs.get(tab.id);
       if(current.url!==tab.url)throw Error('来源页面已切换，请重新扫描');
     }
@@ -850,13 +868,15 @@ async function consume(frames,{append=false,scope=state.scope}={}) {
   let total = 0;
   let page = null;
   const sameSource=state.page&&scope&&scope===state.scope;
+  const quality=el('quality').value;
+  const changedQuality=sameSource&&state.scannedQuality&&state.scannedQuality!==quality;
   if(state.page&&!sameSource){
     tools.clear();
     state.selected.clear();
     if(!el('viewer').hidden)closeViewer();
   }
   state.scope=scope;
-  if(sameSource&&!workMode()&&!state.page.artwork){
+  if(sameSource&&!changedQuality&&!workMode()&&!state.page.artwork){
     // 追加保留所有媒体，普通刷新仅保留已勾选项。旧的选择也受单页数量上限约束。
     for(const item of state.raw)if(append||state.selected.has(item.url))merged.set(item.url,item);
   }
@@ -877,6 +897,14 @@ async function consume(frames,{append=false,scope=state.scope}={}) {
       const prevArea = (prev.width || 0) * (prev.height || 0);
       const area = (item.width || 0) * (item.height || 0);
       if (area > prevArea) merged.set(item.url, { ...item });
+      else if(sameSource&&!item.original&&!item.workId&&item.kind==='image'&&!xPage(state.page.url)){
+        // 在追加扫描时更新同一主图的候选，保留已核实的像素和选择。
+        if(item.thumb&&item.thumb!==prev.thumb){
+          readyThumbs.delete(prev);
+          prev.thumb=item.thumb;
+        }
+        if(item.alternatives?.length)prev.alternatives=item.alternatives;
+      }
     }
   }
 
@@ -936,8 +964,15 @@ async function consume(frames,{append=false,scope=state.scope}={}) {
   anchor=null;
   state.total = Math.max(total, state.raw.length);
 
-  const alive = new Set(state.raw.map((item) => item.url));
-  state.selected = new Set([...state.selected].filter((url) => alive.has(url)));
+  state.scannedQuality=quality;
+  if(changedQuality&&!state.pager){
+    const result=remapSelection(state.selected,state.raw);
+    state.selected=result.selected;
+    if(result.dropped)toast('画质已切换，'+result.dropped+' 项无法匹配，请重新勾选');
+  }else{
+    const alive = new Set(state.raw.map((item) => item.url));
+    state.selected = new Set([...state.selected].filter((url) => alive.has(url)));
+  }
 
   applyFilters();
   render();
@@ -1056,6 +1091,7 @@ function appendChunk(offset) {
 const thumbnails=createThumbnails(el('grid'));
 // 同次扫描反复切换筛选时只重用有限数量的已解码小图。大图与视频文件不进缓存。
 const readyThumbs=new Map();
+const thumbnailSources=new WeakMap();
 function resetPreviewList(){
   thumbnails.reset();
   readyThumbs.clear();
@@ -1091,9 +1127,9 @@ async function loadImage(img,item,url,{request=img.dataset.request,signal,large=
   if(!allowed(item)||!url)return {retryable:false};
   const pageUrl=state.page.url;
   if(state.page.xMissing?.includes(pattern(url)))return {permission:true,error:'请先启用 X 媒体',retryable:false};
-  const res=await requestPreview({url,pageUrl,large,thumbnail:!large},signal);
+  const res=await requestPreview({url,pageUrl,large,thumbnail:!large,digest:false},signal);
   if(!res.ok){
-    if(current()&&!res.cancelled&&await offerSite(url,img))return {permission:true,error:'请先授权媒体来源',retryable:false};
+    if(current()&&navigator.onLine&&res.needsAccessCheck&&await offerSite(url,img))return {permission:true,error:'请先授权媒体来源',retryable:false};
     return res;
   }
   try{
@@ -1105,7 +1141,7 @@ async function loadImage(img,item,url,{request=img.dataset.request,signal,large=
     await img.decode();
     if(!current())return {cancelled:true};
     if(!img.naturalWidth)throw Error('空图');
-    return {ok:true};
+    return {ok:true,ext:res.ext};
   }catch{
     if(current())img.removeAttribute('src');
     return {ok:false,retryable:false,invalidContent:true,error:'浏览器无法显示该图片'};
@@ -1124,20 +1160,31 @@ async function loadTile(img,item,thumb,attempt,signal){
     updateCounts();
   }
   const onX=xPage(state.page.url);
-  const urls=(item.original||item.workId)?[...new Set([item.thumb,item.preview].filter(Boolean))]:
-    onX||isMovie(item)?xThumbChoices(isMovie(item)?item.thumb:(item.thumb||item.url),state.page.url):
-    [...new Set([item.thumb,item.url].filter(Boolean))];
+  let urls;
+  if(item.original||item.workId)urls=[...new Set([item.thumb,item.preview].filter(Boolean))];
+  else if(onX||isMovie(item))urls=xThumbChoices(isMovie(item)?item.thumb:(item.thumb||item.url),state.page.url);
+  else{
+    const backups=imageBackups(item,state.page.url,el('quality').value);
+    // 优先使用同一封面的其他小图，最后才为图库取大文件。
+    const thumb=item.thumb&&item.thumb!==item.url;
+    urls=[...new Set(thumb?[item.thumb,...backups,item.url]:[item.url,...backups])].filter(Boolean);
+  }
   if(!urls.length)return {ok:false,retryable:false};
-  const url=urls[attempt]||urls[0];
-  const result=await loadImage(img,item,url,{signal});
+  let i=attempt<urls.length?attempt:0;
+  let url=urls[i];
+  let result=await loadImage(img,item,url,{signal});
+  // 仅在确有另一条地址且前一张不存在时轮替，不绕过权限拒绝或限流。
+  while(!result.ok&&missingImage(result)&&i+1<urls.length&&!signal.aborted&&navigator.onLine){
+    url=urls[++i];
+    result=await loadImage(img,item,url,{signal});
+  }
   if(result.ok&&img.isConnected&&!signal.aborted){
     if(img.naturalWidth<=1024&&img.naturalHeight<=1024){
       if(readyThumbs.size>=36)readyThumbs.delete(readyThumbs.keys().next().value);
       readyThumbs.set(item,img);
+      thumbnailSources.set(img,url);
     }
   }
-  // 仅在确有另一条预览地址时尝试缺失的小图，不绕过权限拒绝或限流。
-  if(!result.ok&&urls.length>1&&!attempt&&(result.invalidContent||[400,404,410].includes(result.status)))result.retryable=true;
   return result;
 }
 async function pixivLarge(img,item,request,owner=item) {
@@ -1228,8 +1275,8 @@ function buildCard(item) {
     }else{
       if(!item.original&&!item.workId&&!isMovie(item)&&!xPage(state.page.url)){
         img.onload=()=>{
-          if(img.dataset.primary==='true'&&(!item.width||item.from==='bg')){
-            item.width=img.naturalWidth;item.height=img.naturalHeight;
+          if(img.isConnected&&img.dataset.primary==='true'){
+            updatePixels(item,img.naturalWidth,img.naturalHeight);
             dimEl.title=dimEl.textContent=dimensionText(item);
           }
         };
@@ -1482,10 +1529,33 @@ function syncSelection() {
 
 /* ---------------------------- 大图预览 ---------------------------- */
 
-const viewerState = { index:-1, parts:[], part:0 };
+const viewerState = { index:-1, parts:[], part:0, backup:null };
 let viewerRequest;
+function clearDraft(){
+  const canvas=el('viewerDraft');
+  if(!canvas.hidden){
+    canvas.hidden=true;
+    canvas.width=canvas.height=1;
+  }
+  el('viewerRetryFull').hidden=true;
+}
+function showDraft(item,backups){
+  const tile=readyThumbs.get(item);
+  if(item.kind!=='image'||!tile?.complete||!tile.naturalWidth||!tile.naturalHeight||
+    !backups.includes(thumbnailSources.get(tile)))return false;
+  const canvas=el('viewerDraft');
+  canvas.width=tile.naturalWidth;
+  canvas.height=tile.naturalHeight;
+  try{
+    canvas.getContext('2d').drawImage(tile,0,0);
+    canvas.hidden=false;
+    return true;
+  }catch{return false;}
+}
 function nextPreview(){
   viewerRequest?.abort();
+  clearDraft();
+  viewerState.backup=null;
   viewerRequest=new AbortController();
   return viewerRequest.signal;
 }
@@ -1561,6 +1631,8 @@ function openViewer(url) {
 
 function closeViewer() {
   viewerRequest?.abort();
+  clearDraft();
+  viewerState.backup=null;
   stopVideo();
   viewerState.index = -1;
   viewerState.parts=[];
@@ -1677,7 +1749,8 @@ function paintViewer() {
       fallback.hidden=false;
       fallback.querySelector('span').textContent='请先关闭预览，点击「启用 X 媒体」授权视频来源';
     }else showVideo(item,state.page.url,{signal,strict:el('quality').value==='strict',
-      ready(){
+      ready(backup){
+        viewerState.backup=backup;
         el('viewerLoading').hidden=true;
         paintViewerInfo(item);
       },
@@ -1699,12 +1772,20 @@ function paintViewer() {
     const current=()=>!signal.aborted&&viewerItem()===item;
     const done=()=>{
       if(!current()||!img.naturalWidth)return;
+      clearDraft();
       el('viewerLoading').hidden=true;
       img.hidden=false;
+      if(viewerState.backup){
+        el('viewerRetryFull').hidden=false;
+        el('viewerOpen').textContent='打开预览图';
+        el('viewerUrl').textContent=el('viewerUrl').title=linkLabel(viewerState.backup.url);
+        paintViewerInfo(item);
+        return;
+      }
       item.naturalWidth=img.naturalWidth;
       item.naturalHeight=img.naturalHeight;
       if(allowed(item)){
-        item.width=item.naturalWidth;item.height=item.naturalHeight;
+        updatePixels(item,item.naturalWidth,item.naturalHeight);
         const card=Array.from(el('grid').querySelectorAll('.card')).find(c=>c.dataset.url===item.url);
         const dim=card?.querySelector('.dim');
         if(dim)dim.title=dim.textContent=dimensionText(item);
@@ -1714,6 +1795,7 @@ function paintViewer() {
     const failed=res=>{
       if(!current())return;
       el('viewerLoading').hidden=true;
+      clearDraft();
       img.hidden=true;fallback.hidden=false;
       fallback.querySelector('span').textContent=failureText(res);
     };
@@ -1722,7 +1804,22 @@ function paintViewer() {
       img.onerror=()=>failed();
       img.src=item.url;
     }else{
-      loadImage(img,item,item.url,{large:true,signal}).then(res=>res.ok?done():failed(res)).catch(()=>failed());
+      // 只借用已解码的小图过渡，不增加请求，不把小图尺寸写入首选文件。
+      const quality=el('quality').value;
+      const backups=imageBackups(item,state.page.url,quality);
+      const request=img.dataset.request;
+      const stage=text=>{if(current())el('viewerLoading').textContent=text;};
+      if(backups.length&&showDraft(item,backups))stage('正在显示缩略图，原图加载中…');
+      previewImage({
+        url:item.url,backups,signal,stage,
+        retry:copyable(item.url)&&!xPage(state.page.url)&&item.kind==='image',
+        load:url=>loadImage(img,item,url,{large:true,request,signal}),
+      }).then(res=>{
+        if(!current())return;
+        if(!res.ok)return failed(res);
+        if(res.backup)viewerState.backup={url:res.backup,ext:res.ext,width:img.naturalWidth,height:img.naturalHeight};
+        done();
+      }).catch(()=>failed());
     }
   }
 
@@ -1736,17 +1833,18 @@ function paintViewer() {
 }
 
 function paintViewerInfo(item) {
-  const size =
+  const backup=viewerState.backup;
+  const size = backup ? `${backup.width}×${backup.height}` :
     item.naturalWidth > 0
       ? `${item.naturalWidth}×${item.naturalHeight}`
       : item.width > 0 && item.height > 0
         ? `${item.width}×${item.height}`
         : '尺寸未知';
-  const ext = formatOf(item).toUpperCase() || '未知';
+  const ext = formatOf(backup||item).toUpperCase() || '未知';
   const bg = item.from === 'bg' ? ' · CSS 背景图' : '';
   const isData = String(item.url).startsWith('data:');
   const inline = isData ? ' · 内联图片' : '';
-  el('viewerMeta').textContent=[kindName[item.kind],size,ext+bg+inline,item.previewBackup?'备用预览':pixelLabel(item)].filter(Boolean).join(' · ');
+  el('viewerMeta').textContent=[kindName[item.kind],size,ext+bg+inline,backup?'备用预览':pixelLabel(item)].filter(Boolean).join(' · ');
 
   const dl = el('viewerDownload');
   dl.disabled = el('viewerPick').disabled = el('viewerOpen').disabled = isData;

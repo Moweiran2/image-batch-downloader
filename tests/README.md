@@ -5,12 +5,14 @@
 ## 离线测试
 
 ```sh
-node --test tests/transfer.test.mjs tests/worker.test.mjs tests/pixiv.test.mjs tests/privacy-switch.test.mjs tests/save.test.mjs
+node --test tests/transfer.test.mjs tests/worker.test.mjs tests/pixiv.test.mjs tests/privacy-switch.test.mjs tests/save.test.mjs tests/bili.test.mjs tests/preview.test.mjs
 ```
 
 - `transfer.test.mjs` 直接加载扩展的传输和设置模块，模拟网络响应、浏览器存储和工作线程。用例检查预览与下载并发、续传范围、校验标识、服务器拒绝与重试、配置读取失败、缓存隔离、临时读错和清理失败。
 - `worker.test.mjs` 加载实际的写入线程及项目使用的校验模块，模拟不同的读写返回值、磁盘配额耗尽、刷盘失败及文件大小改变。通过条件包括关闭句柄、不误报成功、正确保留可重试的片段及最终字节一致。
 
+- `preview.test.mjs` 验证画质切换时的勾选迁移、原图请求重试、临时断网、权限拒绝、取消、备用图和视频尺寸隔离。
+- `bili.test.mjs` 模拟空图片地址、B 站导航、同一封面的多种尺寸、带签名的地址和备用预览的来源限制。
 - `save.test.mjs` 模拟文件写入、回执验证、目录选择与冲突，覆盖关闭选择页、切换无痕模式和提交失败。
 - `pixiv.test.mjs` 模拟搜索分页、广告页和异常分图清单，确认清理后迟到的响应不会重新填充缓存。未模拟的请求被拒绝。
 - `privacy-switch.test.mjs` 检查清理、订阅、无痕切换和撤销站点权限同时发生时的最终状态。
@@ -35,4 +37,4 @@ node --test tests/edge-resume.cjs
 
 ## 自动运行
 
-`.github/workflows/resume.yml` 定义了推送至 main、拉取请求和手动运行三种触发方式。Linux 运行离线测试，Windows 运行真实 Edge 测试。工作流仅需读取源码，不发布版本、安装包或浏览器数据。
+`.github/workflows/resume.yml` 定义了推送至 main、拉取请求和手动运行三种触发方式。Linux 运行传输、写入、Pixiv、隐私和保存测试，Windows 运行真实 Edge 测试。封面和预览用例还需在本地执行，可在仓库根目录运行 `npm --prefix tests test` 一次执行全部离线用例。工作流仅需读取源码，不发布版本、安装包或浏览器数据。
