@@ -1,28 +1,40 @@
 import {retention,identity,eligible,checkpoint,known,counts,forget,pendingRows,removeRows} from './journal.js';
 import {xPage,pattern} from './network.js';
-import {imagePolicy} from './network.js';
-import {loginFor,clearActivity,clearPrivateSelection,requireTrusted} from './privacy.js';
+import {imagePolicy,matchesSite} from './network.js';
+import {loginFor,clearActivity,clearPrivateSelection,requireTrusted,assertCanClearActivity} from './privacy.js';
 import {pickerMessage} from './pixiv-picker.js';
 import {listContext,basketKey,authorIds,authorSize,readList,pause} from './pixiv-list.js';
 import {pagesFor,resolveNames,clearPixivCache} from './pixiv.js';
 import {loadSettings,loadUi,buildFilename,pixivPath,joinPath,webUrl,basenameFromUrl} from './lib.js';
-import {loadLocation,readEntry,removeEntries,collectLocations} from './directory.js';
+import {loadLocation,readReceipt,removeEntries,collectLocations} from './directory.js';
 import {prepare,finishChoice,retryLocation} from './delivery.js';
 
-import {initPixivWatch} from './pixiv-watch.js';
-import {rememberSites,expireSites,untrackSites} from './permissions.js';
+import {initPixivWatch,clearWatches} from './pixiv-watch.js';
+import {rememberSites,expireSites,untrackSites,retryAlarm} from './permissions.js';
 import {allowed,health,boot,cooling,blocked,resetLimits} from './governor.js';
 import {scopedIdentity,historyList,removeHistory} from './journal.js';
 initPixivWatch();
 let adaptive=true,videoMiB=256;
+function cleanupWarning(){
+  warning='本机临时文件清理未完成，请在高级设置中重试';
+}
 async function purge(options={}){
   await ensureDocument();
   const res=await chrome.runtime.sendMessage({target:'offscreen',type:'purge-transfer',...options});
   if(!res?.ok)throw Error('临时文件清理未完成');
 }
 chrome.permissions.onRemoved.addListener(change=>{
-  if(change.origins?.length)untrackSites(change.origins).catch(()=>{});
-  if(change.origins?.length)purge({abort:true}).catch(()=>{});
+  const {origins}=change;
+  if(!origins?.length)return;
+  untrackSites(origins).catch(()=>{});
+  // 启动时临时授权可能早于队列恢复被撤销。恢复后按站点查找断点，不波及其他来源。
+  return ready.then(()=>{
+    const ids=[];
+    for(const j of jobs.values()){
+      if(matchesSite(origins,j.url)||matchesSite(origins,j.page))ids.push(j.id);
+    }
+    return purge({origins,ids,abort:true});
+  }).catch(cleanupWarning);
 });
 function jobPrefs(o,msg){
   return {scope:o.historyScope,catalogDetails:o.catalogDetails,ignoreHistory:msg.ignoreHistory===true,
@@ -116,7 +128,7 @@ function planFor(opts,target){
     resume:!target.privateMode&&resumeEnabled&&opts.resumeEnabled===true};
 }
 async function syncPrefs(){
-  const [opts,place]=await Promise.all([loadSettings(),loadLocation()]);
+  const [opts,place]=await Promise.all([loadSettings({requireLocal:true}),loadLocation()]);
   historyEnabled=!!opts.historyEnabled;
   resumeEnabled=!!opts.resumeEnabled;
   privateUI=!!place.privateMode;
@@ -293,8 +305,8 @@ async function finish(j, state, error='') {
   if (state!=='done'){delete j.digest;delete j.historyKey;}
   try {
     await persist(j);
-    if(j.resume&&state!=='failed')await purge({ids:[j.id]}).catch(()=>{});
-    if(j.directory)await removeEntries(['receipt:'+j.id]).catch(()=>{});
+    if(j.resume&&videoJob(j)&&state!=='failed')await purge({ids:[j.id]}).catch(cleanupWarning);
+    if(j.directory&&!j.keepReceipt)await removeEntries(['receipt:'+j.id]).catch(cleanupWarning);
   }
   catch { warning='会话存储空间不足，请清理已完成任务'; }
   finally {
@@ -314,8 +326,10 @@ async function reconcile(j) {
 }
 
 async function saveLocal(j){
-  const receipt=await readEntry('receipt:'+j.id);
+  const receipt=await readReceipt(j).catch(e=>{j.keepReceipt=true;throw e;});
+  delete j.keepReceipt;
   if(receipt){j.filename=receipt;return finish(j,'done');}
+  if(receipt===null)throw Error('上次保存的文件已移动或更改，请核对后重试');
   await ensureDocument();
   const result=await chrome.runtime.sendMessage({target:'offscreen',type:'write-image',url:j.blob,
     job:{id:j.id,batch:j.directory,filename:j.filename}});
@@ -375,6 +389,17 @@ async function alreadySaved(j,k){
 async function processJob(j) {
   j.state='fetching';
   delete j.historySkipped;
+  if(j.keepReceipt){
+    const receipt=await readReceipt(j);
+    if(receipt){
+      j.filename=receipt;
+      delete j.keepReceipt;
+      return finish(j,'done');
+    }
+    // 用户主动重试且已确定旧回执失效，才允许再次写入。
+    if(receipt===null)await removeEntries(['receipt:'+j.id]);
+    delete j.keepReceipt;
+  }
   delete j.used;
   delete j.fellBack;
   delete j.historyKey;
@@ -522,8 +547,12 @@ function schedule() {
 // 同一会话的工作者重启沿用会话状态。仅当缺失对应会话任务时，
 // 将本机保存的未完成文件以待确认状态恢复，启动扩展不会自动访问原站。
 async function restoreCheckpoints(){
-  if(!resumeEnabled)return;
-  const rows=await pendingRows().catch(()=>{warning='读取本机恢复记录失败';return [];});
+  if(!resumeEnabled)return true;
+  const rows=await pendingRows().catch(()=>null);
+  if(!rows){
+    warning='恢复库暂时不可读，已保留断点和保存目录，请重新加载扩展后重试';
+    return false;
+  }
   const imported=[];
   for(const j of rows){
     if(jobs.has(j.id))continue;
@@ -531,12 +560,18 @@ async function restoreCheckpoints(){
     if(j.state==='saving'){
       // 落盘确认优先于再次下载。缺少回执时不擅自重复写入。
       if(j.directory){
-        const receipt=await readEntry('receipt:'+j.id).catch(()=>null);
+        let receipt;
+        try{receipt=await readReceipt(j);}
+        catch{
+          // 文件暂不可读时仍显示任务，用户可重新授权后核验。保留原回执以便下次启动复查。
+          j.keepReceipt=true;
+        }
         if(receipt){j.filename=receipt;j.state='done';}
         else j.state='failed';
       }else if(!j.downloadId)j.state='failed';
     }
-    if(j.state==='failed')j.error='上次下载未完成或无法确认写入结果，请核对后重试';
+    if(j.state==='failed')j.error=j.keepReceipt?'暂时无法核对保存结果，已保留回执，请检查目录权限后重试':
+      '上次下载未完成或无法确认写入结果，请核对后重试';
     if(j.state==='queued'){
       paused=true;
       j.recovered=true;
@@ -544,13 +579,14 @@ async function restoreCheckpoints(){
     if(j.original&&(j.workId||j.pixivId)&&j.state!=='done')j.refreshPage=true;
     imported.push(j);
   }
-  if(!imported.length)return;
+  if(!imported.length)return true;
   if(paused)await storage.set({queuePaused:true});
   await persist(...imported);
   for(const j of imported){
     jobs.set(j.id,j);
     if(j.state==='saving')live.add(j.id);
   }
+  return true;
 }
 async function requeue(j){
   j.state='queued';
@@ -560,6 +596,8 @@ async function requeue(j){
   schedule();
 }
 function interrupted(j,e){
+  // 等待作品清单时用户可能取消了任务，迟到的限流或离线错误不能把任务重新入队。
+  if(jobs.get(j.id)!==j||!pending(j))return;
   if(e.status===429)return coolJob(j,e.retryAfter);
   if(offline()&&j.state==='fetching'&&!j.blob)
     return requeue(j).catch(err=>finish(j,'failed',err.message));
@@ -594,11 +632,21 @@ async function retryOriginal(id){
 }
 
 let restoring=true;
+const grantWarning='临时授权未移除，请在高级设置检查';
+async function endGrants(now=false){
+  try{
+    await expireSites(now);
+    if(warning===grantWarning)warning='';
+  }catch(e){
+    if(!warning)warning=grantWarning;
+    throw e;
+  }
+}
 async function restore() {
   const rules = await dnr.getSessionRules();
   const obsolete=rules.filter(r=>r.id<1900000000);
   if (obsolete.length) await dnr.updateSessionRules({removeRuleIds:obsolete.map(r=>r.id)});
-  await expireSites().catch(()=>{warning='临时授权未移除，请在高级设置检查';});
+  await endGrants().catch(()=>{});
   await loadUi();
   await syncPrefs();
   const saved=await storage.get(null);
@@ -617,21 +665,24 @@ async function restore() {
     if (j.state==='fetching') j.state='queued';
     if (j.state==='saving') live.add(j.id);
   }
-  await restoreCheckpoints();
+  const queueRead=await restoreCheckpoints();
   for(const j of jobs.values())j.recoverable=!!j.resume&&eligible(j);
-  await purge({keepIds:[...jobs.values()].filter(j=>j.recoverable).map(j=>j.id)}).catch(()=>{});
-  const keep=new Set();
-  for(const j of jobs.values()){
-    if(j.directory)keep.add('batch:'+j.directory);
-    if(j.state==='saving'&&j.directory)keep.add('receipt:'+j.id);
-  }
-  for(const k of Object.keys(saved)){
-    if(k.startsWith('choice:')){
-      const id=k.slice(7);
-      for(const prefix of ['batch:','hint:','selection:'])keep.add(prefix+id);
+  // 未读到完整队列时，不能仅凭会话中的任务判断哪些断点和目录已失效。
+  if(queueRead){
+    await purge({keepIds:[...jobs.values()].filter(j=>j.recoverable).map(j=>j.id)}).catch(cleanupWarning);
+    const keep=new Set();
+    for(const j of jobs.values()){
+      if(j.directory)keep.add('batch:'+j.directory);
+      if((j.state==='saving'||j.keepReceipt)&&j.directory)keep.add('receipt:'+j.id);
     }
+    for(const k of Object.keys(saved)){
+      if(k.startsWith('choice:')){
+        const id=k.slice(7);
+        for(const prefix of ['batch:','hint:','selection:'])keep.add(prefix+id);
+      }
+    }
+    await collectLocations(keep).catch(cleanupWarning);
   }
-  await collectLocations(keep).catch(()=>{});
   for (const j of jobs.values()) {
     if (j.state!=='saving') continue;
     if(j.directory){
@@ -655,7 +706,8 @@ chrome.storage.onChanged.addListener((changes,area)=>{
   prefsReady=prefsReady.then(()=>ready).then(syncPrefs).then(async()=>{
     if(changes.resumeEnabled&&!resumeEnabled){await chrome.storage.local.remove('artistDraft');await purge();}
     if(changes.locationRevision&&privateUI){
-      await chrome.storage.local.remove(['artistDraft','pixivProCheckpoint','pixivWatchV1']);
+      await chrome.storage.local.remove(['artistDraft','pixivProCheckpoint']);
+      await clearWatches();
       await purge();
     }
   }).catch(()=>{warning='设置更新失败，请重新打开设置保存';});
@@ -667,14 +719,16 @@ function serialize(fn) {
 async function clear() {
   if (summary().pending) throw new Error('仍有进行中的任务');
   const old=[...jobs.values()];
-  await storage.remove(old.map(key));
+  // 先确认磁盘清理完成，失败时仍可在原队列上重复操作。
+  if(old.some(j=>j.resume))await purge({ids:old.map(j=>j.id)});
   await saveInOrder(()=>removeRows(old.filter(j=>j.resume).map(j=>j.id)));
-  if(old.some(j=>j.resume))await purge({ids:old.map(j=>j.id)}).catch(()=>{});
+  await storage.remove(old.map(key));
   jobs.clear();
   privateSummary=null;
   if(!artistController)artistInfo=null;
-  await removeEntries([...new Set(old.filter(j=>j.directory).map(j=>'batch:'+j.directory))]).catch(()=>{});
   warning='';
+  const handles=old.filter(j=>j.directory);
+  await removeEntries([...new Set(handles.map(j=>'batch:'+j.directory)),...handles.map(j=>'receipt:'+j.id)]).catch(cleanupWarning);
   badge();
 }
 // 先把选中的作品登记到 session，弹窗关闭不会打断后续分图和下载。
@@ -831,7 +885,7 @@ async function change(msg,redirect=null) {
     delete j.error;
   }
   if(rows.length)await persist(...rows);
-  if(!retry&&rows.length)await purge({ids:rows.map(j=>j.id)}).catch(()=>{});
+  if(!retry&&rows.length)await purge({ids:rows.map(j=>j.id)}).catch(cleanupWarning);
   if(!retry&&paused&&!summary().pending)return controlQueue(false);
   schedule();
   return {ok:true,count:rows.length};
@@ -939,7 +993,7 @@ async function handle(msg,sender,signal) {
   if (msg.type==='status') return summary(msg.details);
   if (restoring) throw new Error(warning);
   if(msg.type==='temporary-grants')return serialize(()=>rememberSites(msg.origins));
-  if(msg.type==='expire-grants'){await expireSites(true);return {ok:true};}
+  if(msg.type==='expire-grants'){await endGrants(true);return {ok:true};}
   if(msg.type==='report')return report();
   if(msg.type==='history-list'){
     await writing;return {ok:true,rows:historyEnabled&&!privateUI?await historyList():[],enabled:historyEnabled&&!privateUI};
@@ -980,7 +1034,8 @@ async function handle(msg,sender,signal) {
     if(!sender.url.startsWith(chrome.runtime.getURL('options.html')))throw Error('请从设置页操作');
     return serialize(async()=>{
       if(artistController||summary().pending||live.size)throw Error('请等待当前下载完成，再清理记录');
-      await purge();await expireSites(true);resetLimits();
+      await assertCanClearActivity();
+      await purge();await endGrants(true);resetLimits();
       await clearActivity();
       await clear();
       await saveInOrder(()=>forget(true,true));
@@ -1088,4 +1143,8 @@ chrome.runtime.onInstalled.addListener(d=>{
   if (d.reason==='install') chrome.runtime.openOptionsPage().catch(()=>{});
 });
 
-chrome.runtime.onStartup.addListener(()=>{ready.then(()=>expireSites()).catch(()=>{});});
+const retryGrants=()=>ready.then(()=>endGrants()).catch(()=>{});
+chrome.runtime.onStartup.addListener(retryGrants);
+chrome.alarms.onAlarm.addListener(alarm=>{
+  if(alarm.name===retryAlarm)retryGrants();
+});

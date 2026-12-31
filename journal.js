@@ -187,7 +187,8 @@ function pack(job){
   }
   row.alternatives=(job.alternatives||[]).filter(u=>safeAsset(u,new URL(job.page).origin));
   row.expires=job.expires;
-  row.state=job.state==='saving'?'saving':job.state==='failed'?'failed':'queued';
+  // 读取回执暂时失败时保留保存阶段的字节数和目录，下次启动只核验，不自动重复下载。
+  row.state=job.state==='saving'||job.keepReceipt?'saving':job.state==='failed'?'failed':'queued';
   if(row.state==='saving'){
     row.downloadId=job.downloadId;
     row.historyKey=job.historyKey;

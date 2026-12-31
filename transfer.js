@@ -1,4 +1,4 @@
-import {imagePolicy} from './network.js';
+import {imagePolicy,matchesSite} from './network.js';
 import {invalid} from './media-format.js';
 import {mergeStream, streamType} from './streams.js';
 
@@ -26,12 +26,15 @@ async function metadata(dir,id){
     const file=await (await dir.getFileHandle(id+'.json')).getFile();
     if(file.size>1024)return;
     const data=JSON.parse(await file.text());
-    if(!ID.test(data.file)||!(data.expires>Date.now())||data.expires>Date.now()+MAX_AGE||
+    if(!data||!ID.test(data.file)||!(data.expires>Date.now())||data.expires>Date.now()+MAX_AGE||
        !Number.isSafeInteger(data.total)||data.total>2048*MiB||
        !/^[0-9a-f]{64}$/.test(data.identity)||!/^[0-9a-f]{64}$/.test(data.validator))return;
     const offset=await size(dir,data.file+'.part');
     if(offset>0 && offset<data.total)return {...data,offset};
-  }catch{}
+  }catch(e){
+    // 只有确定丢失或格式损坏的记录才可回收，暂时读不到时中止本轮扫描。
+    if(e.name!=='NotFoundError'&&!(e instanceof SyntaxError))throw e;
+  }
 }
 // 侧录只有随机标识、散列、大小和到期时间，原网址与服务器的 ETag 都不会写入文件。
 async function checkpoint(dir,id,info){
@@ -45,16 +48,23 @@ async function sweep(remove=()=>false){
   let dir;
   try{dir=await folder();}
   catch(e){if(e.name==='NotFoundError')return stats;throw e;}
-  const parts=[],retain=new Set();
+  const parts=[],retain=new Set(),obsolete=[];
   for await(const name of dir.keys()){
     if(name.endsWith('.part')&&ID.test(name.slice(0,-5)))parts.push(name);
     if(!name.endsWith('.json')||!ID.test(name.slice(0,-5)))continue;
     const id=name.slice(0,-5);
+    // 主动清理不依赖被删除记录能否读取。先读完其他元数据，再判断哪些片段未被引用。
+    if(remove(id)){obsolete.push(name);continue;}
     const row=await metadata(dir,id);
-    if(remove(id)||!row&&!busy.has(name)){await erase(dir,name);continue;}
+    if(!row&&!busy.has(name)){obsolete.push(name);continue;}
     if(row){retain.add(row.file+'.part');stats.partialBytes+=row.offset;stats.partialCount++;}
   }
-  for(const name of parts)if(!busy.has(name)&&!retain.has(name))await erase(dir,name);
+  for(const name of parts)if(!busy.has(name)&&!retain.has(name))obsolete.push(name);
+  let failure;
+  for(const name of obsolete){
+    try{await erase(dir,name);}catch(e){failure??=e;}
+  }
+  if(failure)throw failure;
   return stats;
 }
 function forgetFile(stage){
@@ -89,11 +99,15 @@ export async function manageTransfers(msg){
   const stats=msg.type==='transfer-stats';
   const ids=Array.isArray(msg.ids)?new Set(msg.ids):null;
   const keep=Array.isArray(msg.keepIds)?new Set(msg.keepIds):null;
-  const full=!stats&&!ids&&!keep;
-  const remove=id=>!stats&&(ids?ids.has(id):keep?!keep.has(id):true);
-  if(full)for(const entry of cache.values())discard(entry);
+  const sites=!stats&&Array.isArray(msg.origins)?msg.origins:null;
+  const affected=item=>sites&&(matchesSite(sites,item.url)||matchesSite(sites,item.source));
+  const full=!stats&&!ids&&!keep&&!sites;
+  const remove=id=>!stats&&(ids?ids.has(id):keep?!keep.has(id):full);
+  if(full||sites)for(const entry of cache.values()){
+    if(full||affected(entry))discard(entry);
+  }
   for(const group of groups){
-    if(full||group.resumeId&&remove(group.resumeId)){
+    if(full||affected(group.msg)||group.resumeId&&remove(group.resumeId)){
       group.revoked=true;
       if(msg.abort)group.controller.abort();
     }
@@ -112,7 +126,11 @@ function openWorker(){
       const stop=()=>{failed=true;reject(invalid('视频处理线程意外中止'));};
       worker.onerror=stop;
       worker.onmessageerror=stop;
-      worker.onmessage=({data})=>data.ok?resolve(data.result):reject(error(data.error));
+      worker.onmessage=({data})=>{
+        if(data.ok)return resolve(data.result);
+        if(op==='open'&&data.retryRead)return reject(new Error(data.error));
+        reject(error(data.error));
+      };
       worker.postMessage({op,...data},transfer);
     });
   }
@@ -230,7 +248,8 @@ async function download(group){
         stage={name,dir,handle};
         if(tag&&!group.revoked&&msg.media.expires>Date.now()){
           const expires=Math.min(msg.media.expires,Date.now()+MAX_AGE);
-          await checkpoint(dir,resumeId,{identity,file,validator:tag,total,expires});
+          // 已验证的续传沿用原记录及其有效期，避免配额不足时重写并丢失断点。
+          if(!offset||expires<row.expires)await checkpoint(dir,resumeId,{identity,file,validator:tag,total,expires});
           keep=true;
         }
       });
@@ -302,6 +321,8 @@ async function run(group){
     const {listeners}=group;
     // 只为“刚预览过、马上保存”保留短期副本。普通下载结束即随保存句柄释放。
     if([...listeners].some(item=>!item.id)&&!group.revoked&&record.ttl&&record.value.bytes<=CACHE_LIMIT){
+      record.source=group.msg.source;
+      record.url=group.msg.url;
       record.expires=Date.now()+record.ttl;
       cache.set(group.key,record);
       trim();
@@ -333,9 +354,11 @@ export async function fetchVideo(msg,signal){
   const key=share?JSON.stringify([source,url,kind,stream,limit]):crypto.randomUUID();
   trim();
   if(cache.has(key))return borrow(cache.get(key),true);
-  let group=[...groups].find(item=>item.key===key&&!item.revoked&&!item.controller.signal.aborted);
+  const resumeId=share&&!stream&&ID.test(media.resumeId)&&media.expires>Date.now()?media.resumeId:'';
+  // 已经在传输的预览没有持久断点。需要续传的下载只能跟随属于同一任务的传输。
+  let group=[...groups].find(item=>item.key===key&&!item.revoked&&!item.controller.signal.aborted&&
+    (!resumeId||item.resumeId===resumeId));
   if(!group){
-    const resumeId=share&&!stream&&ID.test(media.resumeId)&&media.expires>Date.now()?media.resumeId:'';
     group={msg,credentials:policy.credentials,disk,share,key,limit,resumeId,
       controller:new AbortController(),listeners:new Set()};
     groups.add(group);

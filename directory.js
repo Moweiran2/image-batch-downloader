@@ -91,15 +91,50 @@ export function locationLabel(opts){
   return (opts.privateMode?'无痕 · ':'')+(opts.fixed?.name||'待授权文件夹');
 }
 // 一次提交只绑定一个目录。后续切换设置以及下一批的选择都不改变进行中的任务。
-export async function bindDirectory(id,handle,remember=false){
+export async function bindDirectory(id,handle){
   if(await permission(handle)!=='granted')throw Error('目录未获写入授权，请重新选择');
-  await access('readwrite',s=>{
-    s.put(handle,'batch:'+id);
-    if(remember)s.put(handle,'last');
-  });
+  await putEntry('batch:'+id,handle);
 }
 // 浏览器重启会清空会话队列。只回收没有对应任务的临时句柄与回执。
 export async function collectLocations(retain){
   const keys=await access('readonly',s=>s.getAllKeys());
   await removeEntries(keys.filter(k=>/^(batch|receipt|selection|hint):/.test(k)&&!retain.has(k)));
+}
+
+const allowed=/\.(?:png|jpg|webp|avif|gif|bmp|ico|svg|tiff|mp4|mov|webm)$/i;
+
+export function partsOf(path){
+  const parts=path.split('/');
+  if(parts.length>10||!allowed.test(parts.at(-1))||parts.some(s=>
+    !s||s.length>110||s==='.'||s==='..'||/[\\<>:"|?*\x00-\x1f]|[. ]$/.test(s)))throw Error('文件名或相对目录无效');
+  return parts;
+}
+
+// undefined 表示没有回执。null 表示回执与当前文件不符，不能按成功处理或自动重复写入。
+export async function readReceipt({id,directory,bytes}){
+  try{
+    const receipt=await readEntry('receipt:'+id);
+    if(receipt===undefined)return;
+    const legacy=typeof receipt==='string';
+    const path=legacy?receipt:receipt?.path;
+    if(!path||!Number.isSafeInteger(bytes)||bytes<=0)return null;
+    if(!legacy&&(receipt.batch!==directory||receipt.bytes!==bytes))return null;
+    let parts;
+    try{parts=partsOf(path);}catch{return null;}
+    const name=parts.pop();
+    let folder=await readEntry('batch:'+directory);
+    if(!folder)return null;
+    try{
+      for(const p of parts)folder=await folder.getDirectoryHandle(p);
+      const file=await (await folder.getFileHandle(name)).getFile();
+      if(file.size!==bytes||(!legacy&&file.lastModified!==receipt.modified))return null;
+      return path;
+    }catch(e){
+      if(['NotFoundError','TypeMismatchError'].includes(e.name))return null;
+      throw e;
+    }
+  }catch{
+    // 文件暂不可读时，不应为了重试而先删除唯一的保存凭据。
+    throw Object.assign(Error('暂时无法核对保存结果，已保留回执，请检查目录权限后重试'),{keepReceipt:true});
+  }
 }

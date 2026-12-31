@@ -1,14 +1,15 @@
 import {listContext,overlayKey} from './pixiv-list.js';
 // 此模块只在扩展自身的服务工作者中运行。清理范围限于本插件。
 import {removeEntries} from './directory.js';
-import {canSignIn,pattern,pixiv} from './network.js';
+import {canSignIn,pattern,pixiv,matchesSite} from './network.js';
+import {clearWatches} from './pixiv-watch.js';
 
 const session=chrome.storage.session;
 // 浏览器设置也能撤销授权。再次授予站点访问时，要求重新确认登录例外。
 chrome.permissions?.onRemoved?.addListener(removed=>{
   if(!removed.origins?.length)return;
   session.get('signedOrigin').then(({signedOrigin})=>{
-    if(signedOrigin && removed.origins.includes(pattern(signedOrigin)))return session.remove('signedOrigin');
+    if(signedOrigin && matchesSite(removed.origins,signedOrigin))return session.remove('signedOrigin');
   }).catch(()=>{});
 });
 export async function loginFor(source,privateMode){
@@ -18,14 +19,20 @@ export async function loginFor(source,privateMode){
   const granted=await chrome.permissions.contains({origins:[pattern(source)]});
   return granted?source:'';
 }
-export async function clearActivity(){
+export async function assertCanClearActivity(){
   const keys=typeof session.getKeys==='function'?await session.getKeys():Object.keys(await session.get(null));
   if(keys.some(k=>k.startsWith('choice:')))throw Error('请先完成或取消待确认的保存位置');
+  return keys;
+}
+export async function clearActivity(){
+  const keys=await assertCanClearActivity();
   const views=keys.filter(k=>/^(tool:|governor$|view:|pixiv-picks:|pixiv-overlay:|signedOrigin$|choice-tab:)/.test(k));
   await session.remove(views);
   await removeEntries(['last']);
-  await chrome.storage.local.remove(['ui','pixivProCheckpoint','pixivWatchV1','artistDraft']);
+  await chrome.storage.local.remove(['ui','pixivProCheckpoint','artistDraft']);
+  // 先废止仍在等待响应的旧操作，然后等已进入订阅写入区的操作退出并清空列表。
   await chrome.storage.local.set({clearedAt:crypto.randomUUID()});
+  await clearWatches();
   for(const k of views.filter(k=>k.startsWith('pixiv-overlay:'))){
     const tabId=Number(k.slice('pixiv-overlay:'.length));
     chrome.tabs.sendMessage(tabId,{type:'clear-private-data'}).catch(()=>{});

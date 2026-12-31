@@ -1,7 +1,7 @@
 import {loadLocation,permission,browse,authorize} from './directory.js';
 import {localFile} from './pixiv-export.js';
 import {loadSettings,saveSettings,buildFilename,DEFAULTS,basenameFromUrl} from './lib.js';
-import {grantSites} from './permissions.js';
+import {grantSites,grantState} from './permissions.js';
 import {optionalOrigin,pattern} from './network.js';
 import {setupTools} from './tools.js';
 const $=id=>document.getElementById(id);
@@ -195,12 +195,12 @@ function preview(){
     userName:'Lin',owner:'77777',page:'https://www.pixiv.net/',width:3840,height:2160});
 }
 async function sitesPage(){
-  const {temporaryGrants=[]}=await chrome.storage.local.get('temporaryGrants');
+  const {tracked,active}=await grantState();
   const {origins=[]}=await chrome.permissions.getAll();
   $('sites').replaceChildren();
   for(const origin of origins){
     if(chrome.runtime.getManifest().host_permissions.includes(origin))continue;
-    const row=drawRow(origin,'',temporaryGrants.includes(origin)?'临时':'已授权');
+    const row=drawRow(origin,'',active.has(origin)?'临时':tracked.has(origin)?'待回收':'已授权');
     const revoke=node('button','撤销');
     revoke.onclick=run(async()=>{
       if(!await chrome.permissions.remove({origins:[origin]}))throw Error('未能撤销，请检查浏览器扩展权限');
@@ -209,7 +209,7 @@ async function sitesPage(){
     row.append(revoke);$('sites').append(row);
   }
   if(!$('sites').children.length)$('sites').append(node('p','暂无可选站点授权'));
-  $('expire').disabled=!temporaryGrants.length;
+  $('expire').disabled=!tracked.size;
 }
 async function cache(){
   const stats=await send('transfer-stats');
@@ -230,7 +230,11 @@ for(const k of ['author','authorId','id','title','page','index','name','site','d
   token.onclick=()=>{selected.setRangeText('{'+k+'}',selected.selectionStart,selected.selectionEnd,'end');selected.focus();preview();};
   $('tokens').append(token);
 }
-click('expire',async()=>{await send('expire-grants');await sitesPage();});
+click('expire',async()=>{
+  $('expire').disabled=true;
+  try{await send('expire-grants');}
+  finally{await sitesPage();}
+});
 click('purge',async()=>{await send('purge-cache');await cache();});
 click('apply',async()=>{
   if(!$('maxVideoMiB').reportValidity())return;
@@ -276,6 +280,7 @@ async function render(){
   if(section==='settings')await settings();
 }
 chrome.storage.onChanged.addListener((c,a)=>{
+  if(section==='settings'&&a==='local'&&c.temporaryGrants)run(sitesPage)();
   if(a==='local'&&(c.clearedAt||c.locationRevision)){
     tools.reset();historyRows=[];filtered=[];last=null;location.reload();
   }

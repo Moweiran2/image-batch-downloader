@@ -27,6 +27,8 @@ async function openChoice(request,suggested){
     await session.set({[ticketKey(id)]:request});
     tab=await chrome.tabs.create({url:page(id)});
     await session.set({[tabKey(tab.id)]:id});
+    // 标签页可能在目录选择请求与标签页编号完成关联之前就被关闭。
+    await chrome.tabs.get(tab.id);
     return {ok:true,choosing:true};
   }catch(e){
     await discard(id,tab?.id);
@@ -74,12 +76,19 @@ export async function finishChoice(msg,sender,submit){
     if(!request)throw Error('批次已关闭，请重新发起下载');
     if(msg.cancel){await discard(id,sender.tab.id);return {ok:true,cancelled:true};}
     const handle=await readEntry('selection:'+id);
-    await bindDirectory(id,handle,!request.target.privateMode);
+    // 已经提交的任务沿用原设置。等待确认期间开启无痕时，新批次也按无痕提交。
+    const privateNow=(await loadLocation()).privateMode;
+    if(privateNow&&request.reason!=='retry')request.target.privateMode=true;
+    await bindDirectory(id,handle);
     bound=true;
     request.target.directory=id;
     request.target.label=handle.name;
     const result=await submit(request);
     bound=false;
+    if(!privateNow&&!request.target.privateMode&&(result.queued||result.count)){
+      // 未提交成功的目录不替换上次记录。保存偏好失败时也不能重复提交下载。
+      await putEntry('last',handle).catch(()=>{});
+    }
     await discard(id,sender.tab.id).catch(()=>{});
     if(request.fromWeb && result.queued){
       chrome.tabs.sendMessage(request.fromWeb,{type:'location-submitted',pageUrl:request.msg.pageUrl,

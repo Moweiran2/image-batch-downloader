@@ -72,7 +72,8 @@ export async function advance(pager,auto,limit,append,paint){
       pager.last=part.last;
       pager.omitted+=part.animated.length+part.missing;
       pager.next=n+1;
-      pager.end=!!(part.last && n>=part.last)||(!part.token&&!part.items.length);
+      // 中间页可能只返回广告或受限占位卡片，有明确后页时继续加载。
+      pager.end=part.last?n>=part.last:!part.token&&!part.items.length;
       count+=part.items.length;
       append(part.items,part.animated,n);
       if(pager.end || (!auto && n>=oneStep))break;

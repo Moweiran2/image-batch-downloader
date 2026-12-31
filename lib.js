@@ -189,13 +189,15 @@ const legacyDefaults={...DEFAULTS};
 for(const key of localSwitches)delete legacyDefaults[key];
 
 /** 读取设置并对越界值做兜底 */
-export async function loadSettings() {
-  let stored={},local={};
+export async function loadSettings({requireLocal=false}={}) {
+  let stored={},local;
   try {
     local=await chrome.storage.local.get(['preferences',...localSwitches]);
     stored=local.preferences||await chrome.storage.sync.get(legacyDefaults);
   } catch {
-    // 存储暂不可用时只采用已读到的本机开关，其他设置使用默认值。
+    // 决定是否删除历史/断点时不得把读取失败误判为用户关闭了开关。
+    if(requireLocal&&!local)throw Error('无法读取本机偏好，已保留历史和断点，请重新加载扩展');
+    local??={};
   }
   const s = { ...DEFAULTS, ...stored };
   for(const key of localSwitches)s[key]=local[key]===true;

@@ -82,7 +82,8 @@ export async function authorIds(ctx,signal) {
 function normalize(rows,owner=''){
   const items=[],animated=[],seen=new Set();
   for(const raw of rows) {
-    if(!raw || raw.isAdContainer || raw.isMasked || !validId(raw.id) || (owner && String(raw.userId)!==owner))continue;
+    if(!raw || raw.isAdContainer || raw.isMasked || raw.isDeleted || raw.isUnavailable || raw.isUnlisted ||
+       !validId(raw.id) || (owner && String(raw.userId)!==owner))continue;
     const id=String(raw.id);
     if(seen.has(id))continue;
     seen.add(id);
@@ -91,6 +92,17 @@ function normalize(rows,owner=''){
     if(item)items.push(item);
   }
   return {items,animated};
+}
+// 图库与工作台使用同样的翻页判断。搜索接口可能缺少 total，但仍提供 lastPage。
+export function searchPage(data,n){
+  const list=data.illustManga||data.illust||data.manga;
+  const rows=list?.data;
+  if(!Array.isArray(rows))throw Error('站点没有返回可识别的搜索分页');
+  const count=Number(list.total),page=Number(list.lastPage);
+  const total=Number.isSafeInteger(count)&&count>0?count:0;
+  const last=Number.isSafeInteger(page)&&page>0?page:(!rows.length?n:0);
+  if(!rows.length && (n<last || (n===1&&total)))throw Error('当前搜索页不可读，请稍后重试本页');
+  return {rows,last,total};
 }
 export async function readList(ctx,n,signal){
   if(!ctx || !Number.isSafeInteger(n) || n<1)throw Error('无法确认页码');
@@ -113,14 +125,10 @@ export async function readList(ctx,n,signal){
   params.set('word',ctx.word);
   params.set('p',String(n));
   const data=await request('search/'+ctx.kind+'/'+encodeURIComponent(ctx.word),params,signal);
-  const list=data.illustManga||data.illust||data.manga;
-  if(!Array.isArray(list?.data))throw Error('站点没有返回可识别的搜索分页');
-  const rows=list.data;
-  const token=rows.filter(x=>validId(x?.id)).map(x=>x.id).join(',');
-  const total=Number(list.total)||0;
-  const last=Number(list.lastPage)||(!rows.length?n:0);
-  if(!rows.length && total && n<last)throw Error('当前搜索页不可读，已停止翻页');
-  return {...normalize(rows),last,total,token,missing:0};
+  const {rows,last,total}=searchPage(data,n);
+  const ids=[...new Set(rows.filter(x=>!x?.isAdContainer&&validId(x?.id)).map(x=>String(x.id)))];
+  const parsed=normalize(rows);
+  return {...parsed,last,total,token:ids.join(','),missing:ids.length-parsed.items.length-parsed.animated.length};
 }
 export function pause(ms,signal) {
   return new Promise((resolve,reject)=>{

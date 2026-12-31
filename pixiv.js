@@ -2,7 +2,7 @@
 const catalog=new Map();
 const running=new Map();
 const waiting=[];
-let inFlight=0;
+let inFlight=0,cacheEpoch=0;
 
 function asset(raw) {
   try {
@@ -50,18 +50,23 @@ export function pagesFor(id,urgent=true,refresh=false) {
   const known=catalog.get(id);
   if(!refresh && known && known.until>Date.now()) return Promise.resolve(known.pages);
   if(running.has(id))return running.get(id);
+  catalog.delete(id);
+  const epoch=cacheEpoch;
   const request=(async()=>{
     await acquire(urgent);
     try {
       const pages=await read(id);
-      if(catalog.size>=60)catalog.delete(catalog.keys().next().value);
-      catalog.set(id,{pages,until:Date.now()+120000});
+      // 失败页仍逐张报告，下一次请求可立即重读。清理前发出的请求不能写回缓存。
+      if(epoch===cacheEpoch&&pages.every(p=>!p.error)){
+        if(catalog.size>=60)catalog.delete(catalog.keys().next().value);
+        catalog.set(id,{pages,until:Date.now()+120000});
+      }
       return pages;
     } catch(e) {
       if(e.name==='TimeoutError') throw new Error('分图清单请求超时，请稍后重试');
       throw e;
     } finally {
-      running.delete(id);
+      if(epoch===cacheEpoch)running.delete(id);
       setTimeout(unlock,160);
     }
   })();
@@ -72,6 +77,7 @@ export function pagesFor(id,urgent=true,refresh=false) {
 // 详情页只有分图清单没有画师名。列表优先复用已有资料，缺字段时再读一次作品资料。
 const knownAuthors=new Map();
 export async function resolveNames(info){
+  const epoch=cacheEpoch;
   const id=String(info.workId);
   if(!/^[1-9]\d{0,14}$/.test(id))throw Error('作品编号无效');
   const title=String(info.title||'').trim();
@@ -91,8 +97,10 @@ export async function resolveNames(info){
           data.owner=owner;
           data.userName=String(body.userName||data.userName).trim();
           data.title=String(body.illustTitle||body.title||title).trim();
-          if(knownAuthors.size>300)knownAuthors.clear();
-          if(data.userName)knownAuthors.set(owner,data.userName);
+          if(epoch===cacheEpoch&&data.userName){
+            if(knownAuthors.size>300)knownAuthors.clear();
+            knownAuthors.set(owner,data.userName);
+          }
         }
       }
     }
@@ -100,4 +108,9 @@ export async function resolveNames(info){
   return data;
 }
 
-export function clearPixivCache(){catalog.clear();knownAuthors.clear();}
+export function clearPixivCache(){
+  cacheEpoch++;
+  catalog.clear();
+  running.clear();
+  knownAuthors.clear();
+}

@@ -19,6 +19,20 @@ export function pattern(origin){
   const u=new URL(origin);
   return u.protocol+'//'+u.hostname+'/*';
 }
+// 权限事件按站点模式给出，不含具体端口和请求路径。精确匹配域名边界。
+export function matchesSite(origins,raw){
+  let u;
+  try{u=new URL(raw);}catch{return false;}
+  if(!['http:','https:'].includes(u.protocol))return false;
+  return origins.some(rule=>{
+    if(rule==='<all_urls>')return true;
+    const m=/^(\*|https?):\/\/([^/]+)\//i.exec(rule);
+    if(!m||m[1]!=='*'&&m[1].toLowerCase()+':'!==u.protocol)return false;
+    const host=m[2].toLowerCase();
+    return host==='*'||u.hostname===host||host.startsWith('*.')&&
+      (u.hostname===host.slice(2)||u.hostname.endsWith(host.slice(1)));
+  });
+}
 export function xPage(raw){
   try{return /^https:\/\/(?:(?:www|mobile|platform)\.)?(?:x|twitter)\.com$/.test(new URL(raw).origin);}
   catch{return false;}

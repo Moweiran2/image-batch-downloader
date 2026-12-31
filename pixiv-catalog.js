@@ -1,5 +1,5 @@
 // 收藏、关注及作品资料只从 Pixiv 站内读取。所有用户输入先转为编号、枚举或 URL 参数。
-import {authorIds,authorSize,idOk,pause} from './pixiv-list.js';
+import {authorIds,authorSize,idOk,pause,searchPage} from './pixiv-list.js';
 export const site='https://www.pixiv.net';
 export const kinds={illust:'插画',manga:'漫画',ugoira:'动图',novel:'小说',unknown:'未分类'};
 export const names={users:'画师',search:'搜索',bookmarks:'收藏夹',following:'关注动态',ranking:'排行榜',artworks:'作品编号',novel:'小说编号'};
@@ -131,10 +131,10 @@ export async function readPage(ctx,n,signal){
     last=total?offset+(rows?.length||0)>=total:rows?.length<p;
   }else if(type==='search'){
     const data=await get('/ajax/search/artworks/'+encodeURIComponent(q),{word:q,p:n,mode:'all',type:'all',s_mode:'s_tag'},signal);
-    const list=data.illustManga||data.illust||data.manga;
-    rows=list?.data;
-    total=finite(list?.total);
-    last=!!list?.lastPage&&n>=Number(list.lastPage);
+    const page=searchPage(data,n);
+    rows=page.rows;
+    total=page.total;
+    last=!!page.last&&n>=page.last;
   }else if(type==='ranking'){
     const data=await get('/ranking.php',{format:'json',mode:ctx.mode,p:n,...ctx.day?{date:ctx.day.replaceAll('-','')}:{}},signal);
     rows=data.contents;

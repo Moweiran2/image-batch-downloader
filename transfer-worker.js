@@ -38,7 +38,7 @@ async function open(msg){
   while(bytes<msg.offset){
     const length=Math.min(block.length,msg.offset-bytes);
     const part=block.subarray(0,length);
-    if(handle.read(part,{at:bytes})!==length)throw invalid('本地断点无法读取');
+    if(handle.read(part,{at:bytes})!==length)throw Object.assign(invalid('本地断点无法读取'),{retryRead:true});
     digest.update(part);
     bytes+=length;
   }
@@ -79,7 +79,9 @@ self.onmessage=async({data})=>{
     self.postMessage({ok:true,result});
   }catch(e){
     try{close();}catch{}
-    self.postMessage({ok:false,error:e.retryable===false?e.message:
+    // 读取原片段时尚未写入任何数据。长度不符的文件仍按无效断点处理。
+    const retryRead=data.op==='open'&&data.offset>0&&(e.retryRead===true||e.retryable!==false);
+    self.postMessage({ok:false,retryRead,error:e.retryable===false?e.message:
       e.name==='QuotaExceededError'?'本机空间不足，请清理后重试':'无法读写本机视频临时文件'});
   }
 };
