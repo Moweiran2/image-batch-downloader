@@ -177,8 +177,18 @@ async function setup(t, fault='') {
     browser.setDefaultTimeout(15000);
     const worker = browser.serviceWorkers().find(w => w.url().endsWith('/background.js')) ||
       await browser.waitForEvent('serviceworker', w => w.url().endsWith('/background.js'));
-    page = await browser.newPage();
-    await page.goto(worker.url().replace(/background\.js$/, 'options.html'));
+    const optionsUrl = worker.url().replace(/background\.js$/, 'options.html');
+    // 扩展首次安装时也会打开设置页。复用已有页，两个导航撞在一起时只接受同一目标。
+    page = browser.pages().find(tab => tab.url() === optionsUrl) || await browser.newPage();
+    if (page.url() !== optionsUrl) {
+      try {
+        await page.goto(optionsUrl, {waitUntil: 'commit'});
+      } catch (err) {
+        if (!err.message.includes(`is interrupted by another navigation to "${optionsUrl}"`)) throw err;
+      }
+    }
+    await page.waitForURL(optionsUrl, {waitUntil: 'load'});
+    assert.equal(page.url(), optionsUrl);
     await page.bringToFront();
     await browser.addCookies([{name:'synthetic', value:'must-not-be-sent', url:origin, httpOnly:true}]);
     assert.equal((await status()).ok, true);
